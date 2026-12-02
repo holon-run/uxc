@@ -6,8 +6,8 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uxc::mcp::{
-    ListEventsParams, McpClient, McpConnectOptions, McpEndpoint, McpError, McpHttpAuth,
-    PollEventsParams,
+    ListEventsParams, ManagedCredentials, McpClient, McpConnectOptions, McpEndpoint, McpError,
+    McpHttpAuth, PollEventsParams,
 };
 
 const SECRET: &str = "sensitive-fixture-value";
@@ -520,6 +520,39 @@ async fn explicit_profile_auth_is_sent_upfront_and_rejections_are_not_retried() 
     client.close().await.unwrap();
     rejected.close().await.unwrap();
     std::env::remove_var("UXC_CREDENTIALS_FILE");
+}
+
+#[tokio::test]
+#[serial]
+async fn managed_credentials_never_touch_the_uxc_store() {
+    let home = tempfile::tempdir().unwrap();
+    let previous_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", home.path());
+    std::env::remove_var("UXC_CREDENTIALS_FILE");
+
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        events: true,
+        authenticated: true,
+        ..Behavior::default()
+    });
+    let mut client = McpClient::connect(
+        fixture.options(McpHttpAuth::Managed(ManagedCredentials::bearer(SECRET))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        client.discover().await.unwrap().protocol_version,
+        "2026-07-28"
+    );
+    client.close().await.unwrap();
+
+    assert!(!home.path().join(".uxc").exists());
+    if let Some(previous_home) = previous_home {
+        std::env::set_var("HOME", previous_home);
+    } else {
+        std::env::remove_var("HOME");
+    }
 }
 
 #[tokio::test]

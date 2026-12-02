@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use uxc_mcp::ManagedCredentials;
 
 const PROBE_TIMEOUT_SECS: u64 = 10;
 const MAX_STREAM_BODY_BYTES: usize = 1024 * 1024;
@@ -111,6 +112,8 @@ pub struct McpHttpTransport {
     tool_catalog_loaded: Arc<Mutex<bool>>,
     /// Authentication profile
     auth_profile: Arc<Mutex<Option<Profile>>>,
+    /// Host-owned credentials used by embedded callers; never persisted by UXC.
+    managed_credentials: Option<ManagedCredentials>,
     /// Lock for OAuth refresh operations
     oauth_refresh_lock: Arc<Mutex<()>>,
     /// Buffered server notifications received from the optional SSE GET stream.
@@ -261,6 +264,7 @@ impl McpHttpTransport {
             tool_headers: Arc::new(Mutex::new(HashMap::new())),
             tool_catalog_loaded: Arc::new(Mutex::new(false)),
             auth_profile: Arc::new(Mutex::new(auth_profile)),
+            managed_credentials: None,
             oauth_refresh_lock: Arc::new(Mutex::new(())),
             notifications: Arc::new(Mutex::new(VecDeque::new())),
             event_stream_task: Arc::new(Mutex::new(None)),
@@ -284,6 +288,10 @@ impl McpHttpTransport {
             .build()?;
         transport.embedded = true;
         Ok(transport)
+    }
+
+    pub(crate) fn set_managed_credentials(&mut self, credentials: ManagedCredentials) {
+        self.managed_credentials = Some(credentials);
     }
 
     pub(crate) async fn initialize_embedded(&mut self) -> Result<InitializeResult> {
@@ -581,6 +589,21 @@ impl McpHttpTransport {
         auth::supports_refresh_retry(self.auth_profile.lock().await.as_ref())
     }
 
+    async fn notify_managed_refresh(&self, profile: &Profile) -> Result<()> {
+        let Some(credentials) = self.managed_credentials.as_ref() else {
+            return Ok(());
+        };
+        let Some(provider) = credentials.provider() else {
+            return Ok(());
+        };
+        let mut refreshed = credentials.clone();
+        refreshed.token = Some(profile.api_key.clone());
+        provider
+            .on_refresh(&refreshed)
+            .await
+            .map_err(|err| anyhow::anyhow!(err.to_string()))
+    }
+
     async fn maybe_refresh_auth_token(&self) -> Result<()> {
         let mut profile = self.auth_profile.lock().await.clone();
         if let Some(active) = profile.as_mut() {
@@ -594,9 +617,15 @@ impl McpHttpTransport {
             .await
             .map_err(|err| self.auth_error(err))?;
             if refreshed {
-                persist_profile_update(active)
-                    .await
-                    .map_err(|err| self.auth_error(err))?;
+                if self.managed_credentials.is_some() {
+                    self.notify_managed_refresh(active)
+                        .await
+                        .map_err(|err| self.auth_error(err))?;
+                } else {
+                    persist_profile_update(active)
+                        .await
+                        .map_err(|err| self.auth_error(err))?;
+                }
                 *self.auth_profile.lock().await = Some(active.clone());
             }
         }
@@ -617,7 +646,11 @@ impl McpHttpTransport {
             Some(&self.server_url),
         )
         .await?;
-        persist_profile_update(&profile).await?;
+        if self.managed_credentials.is_some() {
+            self.notify_managed_refresh(&profile).await?;
+        } else {
+            persist_profile_update(&profile).await?;
+        }
         *self.auth_profile.lock().await = Some(profile);
 
         Ok(())

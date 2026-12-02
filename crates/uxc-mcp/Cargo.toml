@@ -1,0 +1,11 @@
+[package]
+name = "uxc-mcp"
+version = "0.23.1"
+edition = "2021"
+description = "Dependency-light credential and transport contracts for embedded MCP clients"
+license = "MIT"
+repository = "https://github.com/holon-run/uxc"
+
+[dependencies]
+async-trait = "0.1"
+thiserror = "1.0"

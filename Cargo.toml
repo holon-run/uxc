@@ -11,6 +11,11 @@ readme = "README.md"
 keywords = ["cli", "rpc", "openapi", "graphql", "mcp"]
 categories = ["command-line-utilities", "development-tools"]
 
+[workspace]
+members = ["crates/uxc-mcp"]
+exclude = ["examples/embedded-mcp"]
+resolver = "2"
+
 [dependencies]
 # Dependency overrides for older Rust version
 getrandom = "0.2"
@@ -85,7 +90,7 @@ tonic-prost = { version = "0.14", optional = true }
 prost-types = "0.14"
 
 # MCP Support (placeholder - adjust as needed)
-# mcp-sdk = "0.1"
+uxc-mcp = { path = "crates/uxc-mcp" }
 
 [dev-dependencies]
 hyper = { version = "0.14", features = ["http1", "server", "stream", "tcp"] }

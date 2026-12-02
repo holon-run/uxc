@@ -161,6 +161,8 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           cargo build --locked --features test-server --bin uxc-test-mcp-stdio-server
+          cargo check --locked -p uxc-mcp
+          ! cargo tree --locked -p uxc-mcp -e normal | grep -E '(^| )(rusqlite|libsqlite3-sys|tonic|prost|graphql_client|openapiv3|mailparse|clap)( |$)'
           cargo check --manifest-path examples/embedded-mcp/Cargo.toml
           cargo run --manifest-path examples/embedded-mcp/Cargo.toml -- \
             "$CARGO_TARGET_DIR/debug/uxc-test-mcp-stdio-server"

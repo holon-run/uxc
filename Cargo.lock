@@ -3598,7 +3598,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uxc-mcp",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "uxc-mcp"
+version = "0.23.1"
+dependencies = [
+ "async-trait",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

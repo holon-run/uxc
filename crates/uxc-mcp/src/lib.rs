@@ -1,0 +1,132 @@
+//! Dependency-light contracts shared by embedded MCP clients.
+//!
+//! The crate intentionally does not depend on the UXC CLI, daemon, auth store,
+//! database, protocol adapters, or any of the other heavyweight integrations.
+//! Applications embedding MCP should keep credentials in their own process and
+//! provide refresh persistence through [`CredentialProvider`].
+
+use async_trait::async_trait;
+use std::fmt;
+use std::sync::Arc;
+
+/// Authentication material supplied by an embedding application.
+///
+/// Values are kept in memory and are never serialized by the crate. The
+/// optional `headers` map is useful for provider-specific API keys or other
+/// non-standard authentication schemes.
+#[derive(Clone, Default)]
+pub struct ManagedCredentials {
+    /// Bearer or API token.
+    pub token: Option<String>,
+    /// Basic-auth username, when required.
+    pub username: Option<String>,
+    /// Basic-auth password, when required.
+    pub password: Option<String>,
+    /// Provider-specific request headers.
+    pub headers: Vec<(String, String)>,
+    provider: Option<Arc<dyn CredentialProvider>>,
+}
+
+impl ManagedCredentials {
+    /// Create bearer credentials held by the embedding application.
+    pub fn bearer(token: impl Into<String>) -> Self {
+        Self {
+            token: Some(token.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Create basic-auth credentials held by the embedding application.
+    pub fn basic(username: impl Into<String>, password: impl Into<String>) -> Self {
+        Self {
+            username: Some(username.into()),
+            password: Some(password.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Attach a host-owned provider used to observe token refreshes.
+    pub fn with_provider<P>(mut self, provider: P) -> Self
+    where
+        P: CredentialProvider + 'static,
+    {
+        self.provider = Some(Arc::new(provider));
+        self
+    }
+
+    /// Attach an already shared host-owned provider.
+    pub fn with_shared_provider(mut self, provider: Arc<dyn CredentialProvider>) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
+    /// Return the host-owned provider, if one was attached.
+    pub fn provider(&self) -> Option<Arc<dyn CredentialProvider>> {
+        self.provider.clone()
+    }
+}
+
+impl fmt::Debug for ManagedCredentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ManagedCredentials")
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[redacted]"))
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+/// Host-owned credential lifecycle.
+///
+/// Implementations may refresh an access token and persist it in the host's
+/// own secret manager. The MCP crate never chooses a storage location.
+#[async_trait]
+pub trait CredentialProvider: Send + Sync {
+    /// Return the current in-memory credentials.
+    async fn credentials(&self) -> Result<ManagedCredentials, CredentialError>;
+
+    /// Observe refreshed credentials and persist them in host-owned storage.
+    async fn on_refresh(&self, credentials: &ManagedCredentials) -> Result<(), CredentialError>;
+}
+
+/// Errors returned by a host credential provider.
+#[derive(Debug, thiserror::Error)]
+pub enum CredentialError {
+    /// The provider could not produce usable credentials.
+    #[error("credential provider failed: {0}")]
+    Message(String),
+}
+
+impl From<String> for CredentialError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for CredentialError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_redacts_secret_values() {
+        let credentials = ManagedCredentials::bearer("secret-token");
+        let debug = format!("{credentials:?}");
+        assert!(!debug.contains("secret-token"));
+        assert!(debug.contains("[redacted]"));
+    }
+}

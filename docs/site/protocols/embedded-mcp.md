@@ -50,6 +50,12 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path examples/embedded-mcp/C
   not the endpoint's host binding. Set up credentials separately. Configured
   refresh can run before requests; the library does not launch interactive OAuth
   login or resend an MCP RPC after HTTP 401.
+- Embedding applications can select `McpHttpAuth::Managed(ManagedCredentials)`
+  to keep authentication entirely in process. Construct bearer or basic
+  credentials with `ManagedCredentials::bearer` or `ManagedCredentials::basic`;
+  this path does not read or write `~/.uxc/`. Attach a
+  `uxc_mcp::CredentialProvider` when refreshed credentials must be persisted by
+  the host application rather than by UXC.
 - Reuse one client serially with `&mut self`. Discovery is a snapshot of the
   established handshake, not a liveness check. The client tries modern
   Streamable HTTP discovery, and can negotiate legacy Streamable HTTP on the
