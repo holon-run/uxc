@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub(super) const EXTENSION: &str = "io.modelcontextprotocol/events";
+pub(super) const EXTENSION: &str = uxc_mcp::types::EVENTS_EXTENSION;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EventMethod {
