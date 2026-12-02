@@ -13,6 +13,7 @@ categories = ["command-line-utilities", "development-tools"]
 
 [workspace]
 members = ["crates/uxc-mcp"]
+exclude = ["examples/embedded-mcp"]
 resolver = "2"
 
 [dependencies]
