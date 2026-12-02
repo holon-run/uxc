@@ -10,7 +10,7 @@ pub use events::{
     PollEventsResult,
 };
 
-use crate::adapters::mcp::types::{ServerCapabilities, ServerInfo, Tool};
+use crate::adapters::mcp::types::{CallToolResult, ServerCapabilities, ServerInfo, Tool};
 use crate::adapters::mcp::{McpHttpTransport, McpStdioClient, StdioSpawnOptions, TransportFailure};
 use crate::error::StructuredError;
 use serde_json::Value;
@@ -260,6 +260,35 @@ impl McpTool {
     }
 }
 
+/// Redacted result of one `tools/call` execution. All server-supplied fields
+/// are untrusted data.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct McpCallToolResult {
+    /// Whether the server reports the execution as a tool-level error.
+    pub is_error: bool,
+    /// Untrusted content blocks, in server order.
+    pub content: Vec<Value>,
+    /// Untrusted structured output, if provided.
+    pub structured_content: Option<Value>,
+    /// Opaque continuation state, if provided.
+    pub request_state: Option<String>,
+    /// Server extension metadata (`_meta`), if provided.
+    pub meta: Option<Value>,
+}
+
+impl McpCallToolResult {
+    fn from_adapter(result: CallToolResult) -> Self {
+        Self {
+            is_error: result.isError.unwrap_or(false),
+            content: result.content.into_iter().map(|c| c.0).collect(),
+            structured_content: result.structuredContent,
+            request_state: result.requestState,
+            meta: result.meta,
+        }
+    }
+}
+
 enum Session {
     Stdio(Box<McpStdioClient>),
     Http(Box<McpHttpTransport>),
@@ -398,6 +427,37 @@ impl McpClient {
         .await;
         self.finish_request(result)
             .map(|tools| tools.into_iter().map(McpTool::from_adapter).collect())
+    }
+
+    /// Execute one tool call within a single request budget. A tool-level
+    /// error is returned as data (`is_error`), not as `Err`.
+    pub async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: Option<Value>,
+    ) -> Result<McpCallToolResult, McpError> {
+        let budget = self.start_request()?;
+        if name.is_empty() {
+            self.usable = true;
+            return Err(McpError::Configuration);
+        }
+        if !self.discovery.capabilities.tools {
+            self.usable = true;
+            return Err(McpError::UnsupportedCapability);
+        }
+        let result = timeout(budget, async {
+            match &mut self.session {
+                Session::Stdio(transport) => {
+                    transport
+                        .call_tool_with_timeout(name, arguments, budget)
+                        .await
+                }
+                Session::Http(transport) => transport.call_tool(name, arguments).await,
+            }
+        })
+        .await;
+        self.finish_request(result)
+            .map(McpCallToolResult::from_adapter)
     }
 
     /// Consume the session. Stdio closes stdin, then kills and reaps the direct

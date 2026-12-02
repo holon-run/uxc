@@ -86,6 +86,11 @@ pub struct EventItem {
     pub data: Value,
     /// Opaque cursor associated with this item, if supplied.
     pub cursor: Option<String>,
+
+    /// Optional server extension metadata (`_meta`), for example index or
+    /// wake-gating hints. Untrusted; kept separate from the business `data`.
+    #[serde(rename = "_meta", default)]
+    pub _meta: Option<Value>,
 }
 
 /// Result of one poll; none of these hints triggers additional polling.
