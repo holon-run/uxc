@@ -9,6 +9,10 @@ use async_trait::async_trait;
 use std::fmt;
 use std::sync::Arc;
 
+pub mod error;
+pub mod transport;
+pub mod types;
+
 /// Authentication material supplied by an embedding application.
 ///
 /// Values are kept in memory and are never serialized by the crate. The
