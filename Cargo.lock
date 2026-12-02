@@ -3606,8 +3606,14 @@ dependencies = [
 name = "uxc-mcp"
 version = "0.23.1"
 dependencies = [
+ "anyhow",
  "async-trait",
+ "reqwest",
+ "serde",
+ "serde_json",
  "thiserror 1.0.69",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
