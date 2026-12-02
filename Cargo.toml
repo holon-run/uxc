@@ -35,7 +35,7 @@ rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 base64 = "0.21"
 mailparse = "0.15"
 html2text = "0.12"
-ed25519-dalek = { version = "2.1", features = ["pkcs8", "pem"] }
+ed25519-dalek = { version = "3.0", features = ["pkcs8", "pem"] }
 hmac = "0.12"
 jsonwebtoken = "9"
 p256 = { version = "0.14", features = ["pem", "pkcs8"] }
