@@ -227,9 +227,19 @@ async fn reply(
         }
         "events/list" => json!({"events": [], "nextCursor": "page+/="}),
         "events/poll" if rpc["params"]["cursor"] == "opaque+/=" => json!({
-            "events": [{"eventId": "reading-1", "name": "reading", "data": {"value": 4}}],
+            "events": [{
+                "eventId": "reading-1", "name": "reading", "data": {"value": 4},
+                "_meta": {"groupKey": "reading", "summary": "value changed"}
+            }],
             "cursor": "next+/=", "hasMore": true, "nextPollMs": 123,
         }),
+        "tools/call" if rpc["params"]["name"] == "one" => json!({
+            "content": [{"type": "text", "text": "ok"}],
+            "structuredContent": {"sum": 2},
+            "requestState": "opaque-state",
+            "_meta": {"subject": "fixture"}
+        }),
+        "tools/call" => json!({"isError": true, "content": [{"type": "text", "text": "boom"}]}),
         "events/poll" => {
             return response(
                 200,
@@ -510,4 +520,67 @@ async fn explicit_profile_auth_is_sent_upfront_and_rejections_are_not_retried() 
     client.close().await.unwrap();
     rejected.close().await.unwrap();
     std::env::remove_var("UXC_CREDENTIALS_FILE");
+}
+
+#[tokio::test]
+async fn call_tool_executes_and_returns_redacted_result() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    let result = client
+        .call_tool("one", Some(json!({"left": 1, "right": 1})))
+        .await
+        .unwrap();
+    assert!(!result.is_error);
+    assert_eq!(result.content, vec![json!({"type": "text", "text": "ok"})]);
+    assert_eq!(result.structured_content, Some(json!({"sum": 2})));
+    assert_eq!(result.request_state.as_deref(), Some("opaque-state"));
+    assert_eq!(result.meta, Some(json!({"subject": "fixture"})));
+    // The session stays usable for a second call within its own budget.
+    let second = client.call_tool("two", None).await.unwrap();
+    assert!(second.is_error);
+    assert_eq!(
+        second.content,
+        vec![json!({"type": "text", "text": "boom"})]
+    );
+    assert!(second.structured_content.is_none());
+    client.close().await.unwrap();
+    assert!(fixture.methods().contains(&"tools/call".to_string()));
+}
+
+#[tokio::test]
+async fn poll_events_preserves_server_event_meta() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        events: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    let mut poll = PollEventsParams::new("reading");
+    poll.cursor = Some("opaque+/=".into());
+    let result = client.poll_events_once(poll).await.unwrap();
+    let item = &result.events[0];
+    assert_eq!(item.data, json!({"value": 4}));
+    assert_eq!(
+        item._meta.as_ref(),
+        Some(&json!({"groupKey": "reading", "summary": "value changed"}))
+    );
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn call_tool_rejects_empty_name_without_sending_a_request() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    let err = client.call_tool("", None).await.unwrap_err();
+    assert_eq!(err, McpError::Configuration);
+    verify_redacted(&err);
+    // No request was sent, so the session remains usable.
+    client.call_tool("one", None).await.unwrap();
+    client.close().await.unwrap();
 }
