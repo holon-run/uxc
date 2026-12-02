@@ -16,6 +16,7 @@ use crate::error::StructuredError;
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 use tokio::time::timeout;
+pub use uxc_mcp::{CredentialError, CredentialProvider, ManagedCredentials};
 
 /// Endpoint configuration. Stdio executes a program directly, without a shell.
 /// Deliberately not `Debug`: arguments, environment values and URLs may be secret.
@@ -48,6 +49,51 @@ pub enum McpHttpAuth {
     Anonymous,
     /// Load and materialize the named UXC credential profile.
     Profile(String),
+    /// Use credentials owned by the embedding application.
+    ///
+    /// This path never resolves or persists a profile through `~/.uxc/`.
+    Managed(ManagedCredentials),
+}
+
+pub(crate) fn profile_from_managed(credentials: &ManagedCredentials) -> crate::auth::Profile {
+    let (api_key, auth_type) = match (&credentials.username, &credentials.password) {
+        (Some(username), Some(password)) => (
+            format!("{username}:{password}"),
+            crate::auth::AuthType::Basic,
+        ),
+        _ => (
+            credentials.token.clone().unwrap_or_default(),
+            crate::auth::AuthType::Bearer,
+        ),
+    };
+    let mut profile = crate::auth::Profile::new(api_key, auth_type);
+    if !credentials.headers.is_empty() {
+        profile.auth_type = crate::auth::AuthType::ApiKey;
+        profile.auth_headers = Some(
+            credentials
+                .headers
+                .iter()
+                .map(|(name, value)| crate::auth::AuthHeader {
+                    name: name.clone(),
+                    template: value.clone(),
+                })
+                .collect(),
+        );
+    }
+    profile
+}
+
+fn managed_credentials_are_usable(credentials: &ManagedCredentials) -> bool {
+    (!credentials.token.as_deref().unwrap_or_default().is_empty())
+        || credentials
+            .username
+            .as_deref()
+            .is_some_and(|username| !username.is_empty())
+        || credentials
+            .password
+            .as_deref()
+            .is_some_and(|password| !password.is_empty())
+        || !credentials.headers.is_empty()
 }
 
 /// Independent, nonzero operation budgets.
@@ -366,16 +412,23 @@ impl McpClient {
                 {
                     return Err(McpError::Configuration);
                 }
-                let profile = match auth {
-                    McpHttpAuth::Anonymous => None,
+                let (profile, managed_credentials) = match auth {
+                    McpHttpAuth::Anonymous => (None, None),
                     McpHttpAuth::Profile(name) => {
                         // Loading/materializing may involve blocking local secret providers.
-                        tokio::task::spawn_blocking(move || {
+                        let profile = tokio::task::spawn_blocking(move || {
                             crate::auth::resolve_auth_for_endpoint("", Some(name))
                         })
                         .await
                         .map_err(|_| McpError::Authentication)?
-                        .map_err(|_| McpError::Authentication)?
+                        .map_err(|_| McpError::Authentication)?;
+                        (profile, None)
+                    }
+                    McpHttpAuth::Managed(credentials) => {
+                        if !managed_credentials_are_usable(&credentials) {
+                            return Err(McpError::Configuration);
+                        }
+                        (Some(profile_from_managed(&credentials)), Some(credentials))
                     }
                 };
                 let mut transport = McpHttpTransport::embedded(
@@ -384,6 +437,9 @@ impl McpClient {
                     timeouts.connect.max(timeouts.request).max(timeouts.close),
                 )
                 .map_err(|_| McpError::Configuration)?;
+                if let Some(credentials) = managed_credentials {
+                    transport.set_managed_credentials(credentials);
+                }
                 let result = transport
                     .initialize_embedded()
                     .await
