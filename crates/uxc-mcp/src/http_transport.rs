@@ -290,8 +290,26 @@ impl McpHttpTransport {
     }
 
     pub fn embedded(url: String, profile: Option<Profile>, timeout: Duration) -> Result<Self> {
-        let mut transport =
-            Self::with_auth_timeout_and_era(url, profile, timeout, McpProtocolEra::Modern)?;
+        Self::embedded_with_handle(url, profile, timeout, default_auth_handle())
+    }
+
+    /// Create an embedded HTTP transport with an injected auth behaviour
+    /// handle. Hosts that resolve profiles from their own credential store
+    /// (or supply `ManagedCredentials`) pass a handle that performs refresh;
+    /// the kernel default never refreshes or persists.
+    pub fn embedded_with_handle(
+        url: String,
+        profile: Option<Profile>,
+        timeout: Duration,
+        auth_handle: Arc<dyn HttpAuthHandle>,
+    ) -> Result<Self> {
+        let mut transport = Self::with_auth_handle_and_era(
+            url,
+            profile,
+            timeout,
+            auth_handle,
+            McpProtocolEra::Modern,
+        )?;
         transport.client = Client::builder()
             .timeout(timeout)
             .user_agent(concat!("uxc/", env!("CARGO_PKG_VERSION")))

@@ -432,10 +432,15 @@ impl McpClient {
                         (Some(profile_from_managed(&credentials)), Some(credentials))
                     }
                 };
-                let mut transport = McpHttpTransport::embedded(
+                // Inject the disk-backed auth handle so embedded sessions
+                // keep pre-kernel refresh semantics: Profile auth refreshes
+                // and persists to `~/.uxc/`, Managed credentials invoke the
+                // host `on_refresh` callback instead of writing to disk.
+                let mut transport = McpHttpTransport::embedded_with_handle(
                     url,
                     profile,
                     timeouts.connect.max(timeouts.request).max(timeouts.close),
+                    crate::adapters::mcp::auth_handle::disk_auth_handle(),
                 )
                 .map_err(|_| McpError::Configuration)?;
                 if let Some(credentials) = managed_credentials {
