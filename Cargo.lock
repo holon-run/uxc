@@ -3608,12 +3608,19 @@ version = "0.23.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.21.7",
+ "ed25519-dalek",
+ "hmac 0.12.1",
+ "jsonwebtoken",
+ "p256",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]
