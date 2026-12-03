@@ -9,7 +9,11 @@ use async_trait::async_trait;
 use std::fmt;
 use std::sync::Arc;
 
+pub mod auth_handle;
 pub mod error;
+pub mod http_client;
+pub mod http_transport;
+pub mod oauth;
 pub mod profile;
 pub mod transport;
 pub mod types;

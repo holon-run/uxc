@@ -4808,6 +4808,15 @@ fn is_dir_in_path(dir: &Path) -> bool {
 
 fn error_code(err: &anyhow::Error) -> &'static str {
     for cause in err.chain() {
+        if let Some(auth_error) = cause.downcast_ref::<uxc_mcp::error::McpAuthError>() {
+            return match auth_error {
+                uxc_mcp::error::McpAuthError::OAuthRequired(_) => "OAUTH_REQUIRED",
+                uxc_mcp::error::McpAuthError::OAuthRefreshFailed(_) => "OAUTH_REFRESH_FAILED",
+                uxc_mcp::error::McpAuthError::OAuthScopeInsufficient(_) => {
+                    "OAUTH_SCOPE_INSUFFICIENT"
+                }
+            };
+        }
         if let Some(uxc_error) = cause.downcast_ref::<UxcError>() {
             return match uxc_error {
                 UxcError::ProtocolDetectionFailed(_) | UxcError::UnsupportedProtocol(_) => {

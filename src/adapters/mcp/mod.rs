@@ -3,6 +3,7 @@
 //! This module provides support for MCP servers via both stdio and HTTP transports.
 
 pub mod auth_handle;
+use auth_handle::disk_auth_handle;
 pub mod client;
 pub(crate) mod events;
 pub mod http_transport;
@@ -25,16 +26,11 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 pub use transport::StdioSpawnOptions;
-pub(crate) use uxc_mcp::error::TransportFailure;
 
 pub const MCP_CAPABILITIES_ARG: &str = "__uxc_mcp_capabilities";
 pub const MCP_CONTINUATION_ARG: &str = "__uxc_mcp_continuation";
 
-#[derive(Debug, Clone, Default)]
-pub struct McpExecutionOptions {
-    pub capabilities: Option<Value>,
-    pub continuation: Option<Value>,
-}
+pub use uxc_mcp::types::McpExecutionOptions;
 
 pub struct McpAdapter {
     cache: Option<Arc<dyn crate::cache::Cache>>,
@@ -267,9 +263,10 @@ impl McpAdapter {
 
         let mut reasons = Vec::new();
         for candidate in Self::http_endpoint_candidates(url) {
-            match McpHttpTransport::probe_initialize_with_reason(
+            match McpHttpTransport::probe_initialize_with_reason_with_handle(
                 &candidate,
                 self.auth_profile.clone(),
+                disk_auth_handle(),
             )
             .await
             {
@@ -452,16 +449,19 @@ impl McpAdapter {
             let resolved = self.resolve_http_transport(url).await?.ok_or_else(|| {
                 anyhow::anyhow!("Unable to discover MCP HTTP endpoint for {}", url)
             })?;
-            let transport = McpRemoteTransport::with_auth_and_timeout(
+            let transport = McpRemoteTransport::with_auth_timeout_and_handle(
                 resolved,
                 self.auth_profile.clone(),
                 self.request_timeout_or_default(),
+                disk_auth_handle(),
             )?;
             if !transport.initialize().await?.capabilities.supports_events() {
                 return Err(method.unsupported());
             }
             transport.initialized().await?;
-            transport.call_events(method, params, &capabilities).await
+            transport
+                .call_events(method.name(), params, &capabilities)
+                .await
         };
         let data = result.map_err(|err| method.call_error(&name, err))?;
         Ok(ExecutionResult {
@@ -553,10 +553,11 @@ impl McpAdapter {
             let resolved = self.resolve_http_transport(url).await?.ok_or_else(|| {
                 anyhow::anyhow!("Unable to discover MCP HTTP endpoint for {}", url)
             })?;
-            let transport = McpRemoteTransport::with_auth_and_timeout(
+            let transport = McpRemoteTransport::with_auth_timeout_and_handle(
                 resolved.clone(),
                 self.auth_profile.clone(),
                 self.request_timeout_or_default(),
+                disk_auth_handle(),
             )?;
             let init_result = transport.initialize().await?;
             // MCP lifecycle (2025-03-26) requires the client to ack with
@@ -775,10 +776,11 @@ impl Adapter for McpAdapter {
             let resolved = self.resolve_http_transport(url).await?.ok_or_else(|| {
                 anyhow::anyhow!("Unable to discover MCP HTTP endpoint for {}", url)
             })?;
-            let transport = McpRemoteTransport::with_auth_and_timeout(
+            let transport = McpRemoteTransport::with_auth_timeout_and_handle(
                 resolved,
                 self.auth_profile.clone(),
                 self.request_timeout_or_default(),
+                disk_auth_handle(),
             )?;
             transport.initialize().await?;
             // See notification rationale above in `fetch_schema_for_url`.

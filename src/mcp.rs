@@ -11,11 +11,12 @@ pub use events::{
 };
 
 use crate::adapters::mcp::types::{CallToolResult, ServerCapabilities, ServerInfo, Tool};
-use crate::adapters::mcp::{McpHttpTransport, McpStdioClient, StdioSpawnOptions, TransportFailure};
+use crate::adapters::mcp::{McpHttpTransport, McpStdioClient, StdioSpawnOptions};
 use crate::error::StructuredError;
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 use tokio::time::timeout;
+use uxc_mcp::error::TransportFailure;
 pub use uxc_mcp::{CredentialError, CredentialProvider, ManagedCredentials};
 
 /// Endpoint configuration. Stdio executes a program directly, without a shell.

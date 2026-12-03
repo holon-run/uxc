@@ -95,6 +95,20 @@ pub fn structured_error_from_jsonrpc_error(
     }
 }
 
+/// OAuth authentication failures surfaced by MCP HTTP transports.
+///
+/// The kernel cannot depend on host error enums (such as the UXC CLI error
+/// type); hosts map these variants onto their own error surfaces.
+#[derive(Debug, thiserror::Error)]
+pub enum McpAuthError {
+    #[error("OAuth required: {0}")]
+    OAuthRequired(String),
+    #[error("OAuth refresh failed: {0}")]
+    OAuthRefreshFailed(String),
+    #[error("OAuth scope insufficient: {0}")]
+    OAuthScopeInsufficient(String),
+}
+
 // Internal markers preserve the information the embedded API needs without
 // parsing adapter diagnostics or exposing their contents to callers.
 #[derive(Debug, thiserror::Error)]

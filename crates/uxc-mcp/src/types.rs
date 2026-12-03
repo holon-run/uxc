@@ -5,7 +5,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
+use serde_json::{Value, Value as JsonValue};
 use std::collections::{HashMap, HashSet};
 
 pub const MCP_LIST_MAX_PAGES: usize = 100;
@@ -13,6 +13,13 @@ pub const MCP_LIST_MAX_ITEMS: usize = 10_000;
 
 /// Capability extension name for the SEP-3415 Events extension.
 pub const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
+
+/// Execution options carried through MCP transports.
+#[derive(Debug, Clone, Default)]
+pub struct McpExecutionOptions {
+    pub capabilities: Option<Value>,
+    pub continuation: Option<Value>,
+}
 
 /// JSON-RPC 2.0 Request
 #[derive(Debug, Clone, Serialize, Deserialize)]

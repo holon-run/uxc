@@ -70,3 +70,19 @@ pub enum UxcError {
     #[error("Generic error: {0}")]
     GenericError(#[from] anyhow::Error),
 }
+
+impl From<uxc_mcp::error::McpAuthError> for UxcError {
+    fn from(err: uxc_mcp::error::McpAuthError) -> Self {
+        match err {
+            uxc_mcp::error::McpAuthError::OAuthRequired(message) => {
+                UxcError::OAuthRequired(message)
+            }
+            uxc_mcp::error::McpAuthError::OAuthRefreshFailed(message) => {
+                UxcError::OAuthRefreshFailed(message)
+            }
+            uxc_mcp::error::McpAuthError::OAuthScopeInsufficient(message) => {
+                UxcError::OAuthScopeInsufficient(message)
+            }
+        }
+    }
+}
