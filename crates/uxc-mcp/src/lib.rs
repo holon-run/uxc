@@ -1,4 +1,4 @@
-//! Dependency-light contracts shared by embedded MCP clients.
+//! Dependency-light in-process MCP client for stdio and Streamable HTTP.
 //!
 //! The crate intentionally does not depend on the UXC CLI, daemon, auth store,
 //! database, protocol adapters, or any of the other heavyweight integrations.
@@ -13,10 +13,14 @@ pub mod auth_handle;
 pub mod error;
 pub mod http_client;
 pub mod http_transport;
+pub mod mcp;
 pub mod oauth;
 pub mod profile;
+pub mod stdio_client;
 pub mod transport;
 pub mod types;
+
+pub use mcp::*;
 
 /// Authentication material supplied by an embedding application.
 ///
@@ -54,7 +58,8 @@ impl ManagedCredentials {
         }
     }
 
-    /// Attach a host-owned provider used to observe token refreshes.
+    /// Attach a host-owned provider. It supplies current credentials before
+    /// each HTTP send, replacing any static values configured here.
     pub fn with_provider<P>(mut self, provider: P) -> Self
     where
         P: CredentialProvider + 'static,
@@ -100,7 +105,9 @@ impl fmt::Debug for ManagedCredentials {
 /// own secret manager. The MCP crate never chooses a storage location.
 #[async_trait]
 pub trait CredentialProvider: Send + Sync {
-    /// Return the current in-memory credentials.
+    /// Return the current credentials before an authenticated HTTP send.
+    /// The host may renew and persist them here; the client does not replay
+    /// a failed MCP request. Returned values replace the entire snapshot.
     async fn credentials(&self) -> Result<ManagedCredentials, CredentialError>;
 
     /// Observe refreshed credentials and persist them in host-owned storage.

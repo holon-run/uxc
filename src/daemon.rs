@@ -5288,7 +5288,7 @@ impl DaemonRuntime {
                         let name = params["name"].as_str().unwrap_or_default().to_owned();
                         return guard
                             .client
-                            .call_events(method, params, &capabilities, timeout)
+                            .call_events(method.name(), params, &capabilities, timeout)
                             .await
                             .map(|data| (data, true))
                             .map_err(|err| method.call_error(&name, err));

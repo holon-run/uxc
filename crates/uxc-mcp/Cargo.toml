@@ -2,7 +2,7 @@
 name = "uxc-mcp"
 version = "0.23.1"
 edition = "2021"
-description = "Dependency-light credential and transport contracts for embedded MCP clients"
+description = "Dependency-light in-process MCP client for stdio and Streamable HTTP"
 license = "MIT"
 repository = "https://github.com/holon-run/uxc"
 
@@ -19,7 +19,7 @@ p256 = { version = "0.14", features = ["pem", "pkcs8"] }
 sha2 = "0.10"
 url = "2.4"
 thiserror = "1.0"
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1.35", features = ["process", "io-util", "sync", "time", "macros", "rt"] }
 tracing = "0.1"
 
