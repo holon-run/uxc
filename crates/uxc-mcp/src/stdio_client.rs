@@ -5,7 +5,6 @@ use super::transport::{
     StdioLongLivedRequest, StdioProcessExecutor, StdioSpawnOptions,
 };
 use super::types::*;
-use super::McpExecutionOptions;
 use crate::error::{structured_error_from_anyhow, StructuredError};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -78,8 +77,6 @@ impl McpStdioClient {
         .await
     }
 
-    // Used by the library's `mcp` module; the binary crate compiles its own copy.
-    #[allow(dead_code)]
     pub(crate) async fn connect_embedded(
         program: &str,
         args: &[String],
@@ -251,22 +248,31 @@ impl McpStdioClient {
         &self.protocol_context.version
     }
 
-    pub(crate) fn server_capabilities(&self) -> Option<&ServerCapabilities> {
+    /// Capabilities advertised during the handshake.
+    pub fn server_capabilities(&self) -> Option<&ServerCapabilities> {
         self.server_capabilities.as_ref()
     }
 
-    pub(crate) async fn call_events(
+    /// Execute a single Events RPC with the provided client capabilities.
+    pub async fn call_events(
         &mut self,
-        method: super::events::EventMethod,
+        method: &str,
         params: JsonValue,
         capabilities: &JsonValue,
         timeout: Duration,
     ) -> Result<JsonValue> {
         if !self.supports_events() {
-            return Err(method.unsupported());
+            return Err(StructuredError::new(
+                "MCP_EVENTS_UNSUPPORTED",
+                format!(
+                    "{method} is not supported: MCP server does not advertise {EVENTS_EXTENSION}"
+                ),
+                None,
+            )
+            .into());
         }
         self.send_request_with_timeout_and_capabilities(
-            method.name(),
+            method,
             Some(params),
             Some(capabilities),
             timeout,
@@ -274,7 +280,8 @@ impl McpStdioClient {
         .await
     }
 
-    pub(crate) fn supports_events(&self) -> bool {
+    /// Whether the server advertises the Events extension.
+    pub fn supports_events(&self) -> bool {
         self.server_capabilities()
             .is_some_and(ServerCapabilities::supports_events)
     }

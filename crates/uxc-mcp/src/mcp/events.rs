@@ -1,8 +1,7 @@
 use super::{McpClient, McpError, Session};
-use crate::adapters::mcp::events::{client_capabilities, EventMethod};
+use crate::types::events_client_capabilities;
 use serde::Deserialize;
-use serde_json::{Map, Value};
-use std::collections::HashMap;
+use serde_json::{json, Map, Value};
 use tokio::time::timeout;
 
 /// Request a single page of the event catalog.
@@ -118,11 +117,11 @@ impl McpClient {
         &mut self,
         params: ListEventsParams,
     ) -> Result<ListEventsResult, McpError> {
-        let mut args = HashMap::new();
+        let mut args = Map::new();
         if let Some(cursor) = params.cursor {
             args.insert("cursor".to_owned(), Value::String(cursor));
         }
-        serde_json::from_value(self.events_request(EventMethod::List, args).await?)
+        serde_json::from_value(self.events_request("events/list", args.into()).await?)
             .map_err(|_| McpError::protocol())
     }
 
@@ -132,10 +131,10 @@ impl McpClient {
         &mut self,
         params: PollEventsParams,
     ) -> Result<PollEventsResult, McpError> {
-        let mut args = HashMap::from([("name".to_owned(), Value::String(params.name))]);
-        if let Some(cursor) = params.cursor {
-            args.insert("cursor".to_owned(), Value::String(cursor));
-        }
+        let mut args = Map::from_iter([
+            ("name".to_owned(), Value::String(params.name)),
+            ("cursor".to_owned(), json!(params.cursor)),
+        ]);
         if !params.arguments.is_empty() {
             args.insert("arguments".to_owned(), Value::Object(params.arguments));
         }
@@ -145,20 +144,18 @@ impl McpClient {
         if let Some(limit) = params.max_events {
             args.insert("maxEvents".to_owned(), Value::from(limit));
         }
-        serde_json::from_value(self.events_request(EventMethod::Poll, args).await?)
+        serde_json::from_value(self.events_request("events/poll", args.into()).await?)
             .map_err(|_| McpError::protocol())
     }
 
-    async fn events_request(
-        &mut self,
-        method: EventMethod,
-        args: HashMap<String, Value>,
-    ) -> Result<Value, McpError> {
+    async fn events_request(&mut self, method: &str, params: Value) -> Result<Value, McpError> {
         if !self.discovery.capabilities.events {
             return Err(McpError::UnsupportedCapability);
         }
-        let params = method.params(args).map_err(|_| McpError::Configuration)?;
-        let capabilities = client_capabilities();
+        if method == "events/poll" && params["name"].as_str() == Some("") {
+            return Err(McpError::Configuration);
+        }
+        let capabilities = events_client_capabilities();
         let budget = self.start_request()?;
         let response = timeout(budget, async {
             match &mut self.session {
@@ -168,9 +165,7 @@ impl McpClient {
                         .await
                 }
                 Session::Http(transport) => {
-                    transport
-                        .call_events(method.name(), params, &capabilities)
-                        .await
+                    transport.call_events(method, params, &capabilities).await
                 }
             }
         })

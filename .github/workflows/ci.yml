@@ -36,6 +36,7 @@ jobs:
           filters: |
             rust:
               - 'src/**'
+              - 'crates/**'
               - 'tests/**'
               - 'examples/embedded-mcp/**'
               - 'Cargo.toml'
@@ -164,6 +165,13 @@ jobs:
           cargo check --locked -p uxc-mcp
           ! cargo tree --locked -p uxc-mcp -e normal | grep -E '(^| )(rusqlite|libsqlite3-sys|tonic|prost|graphql_client|openapiv3|mailparse|clap)( |$)'
           cargo check --manifest-path examples/embedded-mcp/Cargo.toml
+          embedded_tree="$(cargo tree --manifest-path examples/embedded-mcp/Cargo.toml -e normal,build)"
+          if grep -E '(^| )(uxc|rusqlite|libsqlite3-sys|tonic)( |$)' <<< "$embedded_tree"; then
+            echo "The standalone MCP example must not pull in the root crate, SQLite, or tonic." >&2
+            exit 1
+          fi
+          embedded_http_features="$(cargo tree --manifest-path examples/embedded-mcp/Cargo.toml -e features -i reqwest)"
+          grep -F 'reqwest feature "rustls-tls"' <<< "$embedded_http_features"
           cargo run --manifest-path examples/embedded-mcp/Cargo.toml -- \
             "$CARGO_TARGET_DIR/debug/uxc-test-mcp-stdio-server"
 
@@ -196,7 +204,7 @@ jobs:
 
       - name: Run tests (stable)
         if: matrix.rust == 'stable'
-        run: cargo test --verbose -- --test-threads=1
+        run: cargo test --workspace --verbose -- --test-threads=1
 
       - name: Run compatibility check (beta/nightly)
         if: matrix.rust != 'stable'

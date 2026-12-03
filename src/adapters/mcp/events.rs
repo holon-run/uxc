@@ -160,6 +160,4 @@ impl EventMethod {
     }
 }
 
-pub(crate) fn client_capabilities() -> Value {
-    json!({"extensions": { (EXTENSION): {} }})
-}
+pub(crate) use uxc_mcp::types::events_client_capabilities as client_capabilities;

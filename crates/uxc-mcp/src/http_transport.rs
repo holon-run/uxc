@@ -10,7 +10,7 @@ use crate::error::{
 };
 use crate::http_client::build_resilient_http_client;
 use crate::oauth::parse_resource_metadata_from_www_authenticate;
-use crate::profile::{AuthType, Profile};
+use crate::profile::{AuthHeader, AuthType, Profile};
 use crate::types::*;
 use crate::ManagedCredentials;
 use anyhow::{bail, Context, Result};
@@ -30,6 +30,40 @@ const MAX_STREAM_BODY_BYTES: usize = 1024 * 1024;
 const MAX_BUFFERED_NOTIFICATIONS: usize = 64;
 const LEGACY_SSE_STREAM_TIMEOUT_SECS: u64 = 60 * 60 * 24;
 const LEGACY_SSE_RESPONSE_TIMEOUT_SECS: u64 = 30;
+
+pub(crate) fn managed_credentials_are_usable(credentials: &ManagedCredentials) -> bool {
+    credentials.token.as_deref().is_some_and(|s| !s.is_empty())
+        || matches!(
+            (&credentials.username, &credentials.password),
+            (Some(username), Some(password)) if !username.is_empty() || !password.is_empty()
+        )
+        || !credentials.headers.is_empty()
+}
+
+fn profile_from_managed(credentials: &ManagedCredentials) -> Profile {
+    let (api_key, auth_type) = match (&credentials.username, &credentials.password) {
+        (Some(username), Some(password)) => (format!("{username}:{password}"), AuthType::Basic),
+        _ => (
+            credentials.token.clone().unwrap_or_default(),
+            AuthType::Bearer,
+        ),
+    };
+    let mut profile = Profile::new(api_key, auth_type);
+    if !credentials.headers.is_empty() {
+        profile.auth_type = AuthType::ApiKey;
+        profile.auth_headers = Some(
+            credentials
+                .headers
+                .iter()
+                .map(|(name, value)| AuthHeader {
+                    name: name.clone(),
+                    template: value.clone(),
+                })
+                .collect(),
+        );
+    }
+    profile
+}
 
 type PendingResponse = tokio::sync::oneshot::Sender<Result<JsonValue, PendingResponseError>>;
 type PendingResponses = Arc<Mutex<HashMap<RequestId, PendingResponse>>>;
@@ -378,6 +412,8 @@ impl McpHttpTransport {
         Ok(transport)
     }
 
+    /// With no transport profile, supply static or live credentials for each
+    /// HTTP send. With a transport profile, observe refreshes of that profile.
     pub fn set_managed_credentials(&mut self, credentials: ManagedCredentials) {
         self.managed_credentials = Some(credentials);
     }
@@ -414,8 +450,7 @@ impl McpHttpTransport {
             return Ok(());
         };
         self.maybe_refresh_auth_token().await?;
-        let profile = self.auth_profile.lock().await.clone();
-        let resolved = self.request_auth("DELETE", profile.as_ref())?;
+        let resolved = self.request_auth("DELETE").await?;
         let req = self
             .client
             .delete(&resolved.url)
@@ -601,13 +636,12 @@ impl McpHttpTransport {
         request: &JsonRpcRequest,
         custom_headers: &[(HeaderName, HeaderValue)],
     ) -> Result<reqwest::Response> {
-        let profile = self.auth_profile.lock().await.clone();
         let session_id = if self.protocol_context.era == McpProtocolEra::Legacy {
             self.session_id.lock().await.clone()
         } else {
             None
         };
-        let resolved = self.request_auth("POST", profile.as_ref())?;
+        let resolved = self.request_auth("POST").await?;
 
         let mut req = self
             .client
@@ -768,12 +802,28 @@ impl McpHttpTransport {
         }
     }
 
-    fn request_auth(
-        &self,
-        method: &str,
-        profile: Option<&Profile>,
-    ) -> Result<crate::profile::ResolvedRequestAuth> {
-        Self::resolve_request_auth(method, &self.server_url, profile)
+    async fn request_auth(&self, method: &str) -> Result<crate::profile::ResolvedRequestAuth> {
+        let profile = self.auth_profile.lock().await.clone();
+        let profile = match (profile, &self.managed_credentials) {
+            (None, Some(configured)) => {
+                let current;
+                let credentials = if let Some(provider) = configured.provider() {
+                    current = provider
+                        .credentials()
+                        .await
+                        .map_err(|err| self.auth_error(err.into()))?;
+                    &current
+                } else {
+                    configured
+                };
+                if !managed_credentials_are_usable(credentials) {
+                    return Err(TransportFailure::Authentication.into());
+                }
+                Some(profile_from_managed(credentials))
+            }
+            (profile, _) => profile,
+        };
+        Self::resolve_request_auth(method, &self.server_url, profile.as_ref())
             .map_err(|err| self.auth_error(err))
     }
 
@@ -1750,9 +1800,8 @@ impl McpHttpTransport {
         &self,
         notification: &JsonRpcNotification,
     ) -> Result<reqwest::Response> {
-        let profile = self.auth_profile.lock().await.clone();
         let session_id = self.session_id.lock().await.clone();
-        let resolved = self.request_auth("POST", profile.as_ref())?;
+        let resolved = self.request_auth("POST").await?;
 
         let mut req = self
             .client
@@ -2304,13 +2353,17 @@ impl McpHttpTransport {
             params,
         };
         let mut response = self.send_jsonrpc_request(&request, &[]).await?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        if !self.embedded
+            && response.status() == reqwest::StatusCode::UNAUTHORIZED
             && self.is_refreshable_profile().await
         {
             self.force_refresh_auth_token().await?;
             response = self.send_jsonrpc_request(&request, &[]).await?;
         }
         let status = response.status();
+        if self.embedded && matches!(status.as_u16(), 401 | 403) {
+            return Err(TransportFailure::Authentication.into());
+        }
         if !status.is_success() {
             let body = response
                 .text()
@@ -2472,9 +2525,8 @@ impl McpHttpTransport {
     }
 
     async fn send_get_event_stream_request(&self) -> Result<reqwest::Response> {
-        let profile = self.auth_profile.lock().await.clone();
         let session_id = self.session_id.lock().await.clone();
-        let resolved = Self::resolve_request_auth("GET", &self.server_url, profile.as_ref())?;
+        let resolved = self.request_auth("GET").await?;
 
         let mut req = self
             .event_stream_client

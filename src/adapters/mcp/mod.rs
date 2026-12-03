@@ -4,7 +4,7 @@
 
 pub mod auth_handle;
 use auth_handle::disk_auth_handle;
-pub mod client;
+pub use uxc_mcp::stdio_client as client;
 pub(crate) mod events;
 pub mod http_transport;
 pub mod transport;
@@ -443,7 +443,7 @@ impl McpAdapter {
             )
             .await?;
             client
-                .call_events(method, params, &capabilities, timeout)
+                .call_events(method.name(), params, &capabilities, timeout)
                 .await
         } else {
             let resolved = self.resolve_http_transport(url).await?.ok_or_else(|| {

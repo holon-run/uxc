@@ -2,12 +2,13 @@
 
 use super::events::EventItem;
 use super::{McpClient, McpError, Session};
-use crate::adapters::mcp::events::client_capabilities;
+use crate::http_transport::{HttpEventStream, HttpEventStreamFrame};
+use crate::types::{
+    events_client_capabilities as client_capabilities, JsonRpcNotification, RequestId,
+};
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
 use std::time::Duration;
-use uxc_mcp::http_transport::{HttpEventStream, HttpEventStreamFrame};
-use uxc_mcp::types::{JsonRpcNotification, RequestId};
 
 /// How long the stdio notification loop sleeps between polls.
 const STDIO_POLL_INTERVAL: Duration = Duration::from_millis(10);

@@ -36,7 +36,7 @@ feel consistent across them.
 <!-- INDEX:START -->
 
 - [Embedded Rust MCP client](./embedded-mcp.md)
-  Rust applications can depend on `uxc` and use `uxc::mcp` in process on a Tokio runtime. No UXC CLI executable or UXC daemon is needed. `uxc::mcp` is the supported embedding surface; existing adapter, CLI and daemon exports are not part of that compatibility promise.
+  Rust applications can depend directly on `uxc-mcp` to use MCP in process on a Tokio runtime. This does not pull in the UXC CLI, daemon, SQLite, or gRPC. Streamable HTTP supports HTTPS via rustls without depending on the root `uxc` crate. Existing users of `uxc::mcp` can continue to use that API.
   <!-- mdorigin:index kind=article -->
 
 - [MCP](./mcp.md)

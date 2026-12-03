@@ -1,9 +1,9 @@
 # Embedded Rust MCP client
 
-Rust applications can depend on `uxc` and use `uxc::mcp` in process on a Tokio
-runtime. No UXC CLI executable or UXC daemon is needed. `uxc::mcp` is the
-supported embedding surface; existing adapter, CLI and daemon exports are not
-part of that compatibility promise.
+Rust applications can depend directly on `uxc-mcp` to use MCP in process on a
+Tokio runtime. This does not pull in the UXC CLI, daemon, SQLite, or gRPC.
+Streamable HTTP supports HTTPS via rustls without depending on the root `uxc`
+crate. Existing users of `uxc::mcp` can continue to use that API.
 
 ## Connect and discover
 
@@ -14,7 +14,7 @@ launch trusted local programs: stdio inherits the process environment, and UXC
 does not sandbox the child.
 
 ```rust
-use uxc::mcp::{McpClient, McpConnectOptions, McpEndpoint, McpError, McpHttpAuth};
+use uxc_mcp::{McpClient, McpConnectOptions, McpEndpoint, McpError, McpHttpAuth};
 
 async fn inspect(url: String) -> Result<(), McpError> {
     let mut client = McpClient::connect(McpConnectOptions::new(
@@ -45,17 +45,22 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path examples/embedded-mcp/C
 
 ## Authentication and session lifetime
 
-- `Anonymous` never reads UXC authentication settings. To authenticate, select
-  `McpHttpAuth::Profile("my-profile".into())`. UXC reads only the named credential,
-  not the endpoint's host binding. Set up credentials separately. Configured
-  refresh can run before requests; the library does not launch interactive OAuth
-  login or resend an MCP RPC after HTTP 401.
+- `Anonymous` never reads UXC authentication settings. The root crate's
+  `uxc::mcp::McpHttpAuth::Profile("my-profile".into())` still loads an explicit
+  UXC credential by name, without looking up host bindings or performing
+  interactive login.
 - Embedding applications can select `McpHttpAuth::Managed(ManagedCredentials)`
   to keep authentication entirely in process. Construct bearer or basic
   credentials with `ManagedCredentials::bearer` or `ManagedCredentials::basic`;
-  this path does not read or write `~/.uxc/`. Attach a
-  `uxc_mcp::CredentialProvider` when refreshed credentials must be persisted by
-  the host application rather than by UXC.
+  this path does not read or write `~/.uxc/`. With an attached
+  `uxc_mcp::CredentialProvider`, `credentials()` supplies the entire current
+  snapshot before every HTTP send. The host can renew and persist credentials
+  there. Provider failures produce a redacted `McpError::Authentication`;
+  there is no fallback to static credentials or automatic replay after a 401.
+- For a host-managed profile, use `uxc_mcp::McpHttpAuth::Profile { profile, handle }`
+  with an already resolved `Profile` (boxed) and an `HttpAuthHandle`. The
+  injected handle controls pre-request refresh and persistence; `uxc-mcp`
+  never loads a named profile itself.
 - Reuse one client serially with `&mut self`. Discovery is a snapshot of the
   established handshake, not a liveness check. The client tries modern
   Streamable HTTP discovery, and can negotiate legacy Streamable HTTP on the
@@ -89,7 +94,7 @@ and persist the returned `cursor` only after recording the events durably and
 applying its own deduplication and gap policy. The page cursor and poll checkpoint
 are separate opaque values. `has_more` and `next_poll_ms` are hints for Holon's
 scheduler, not instructions to UXC. The client does not store cursors,
-acknowledge events, subscribe, or call arbitrary tools/resources/prompts.
+acknowledge events, or schedule polls on its own.
 
 ## Event streams: SEP-3415 push subscriptions
 

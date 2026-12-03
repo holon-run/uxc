@@ -14,6 +14,11 @@ pub const MCP_LIST_MAX_ITEMS: usize = 10_000;
 /// Capability extension name for the SEP-3415 Events extension.
 pub const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
 
+/// Client capability advertisement for Events RPCs.
+pub fn events_client_capabilities() -> serde_json::Value {
+    serde_json::json!({"extensions": { (EVENTS_EXTENSION): {} }})
+}
+
 /// Execution options carried through MCP transports.
 #[derive(Debug, Clone, Default)]
 pub struct McpExecutionOptions {

@@ -1,4 +1,4 @@
-use uxc::mcp::{ListEventsParams, McpClient, McpConnectOptions, McpEndpoint};
+use uxc_mcp::{ListEventsParams, McpClient, McpConnectOptions, McpEndpoint};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -20,6 +20,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(server.name, "uxc-test-mcp-stdio");
         let tools = client.list_tools().await?;
         assert!(tools.iter().any(|tool| tool.name == "echo"));
+        let echoed = client
+            .call_tool("echo", Some(serde_json::json!({"message": "embedded MCP"})))
+            .await?;
+        assert!(!echoed.is_error);
         if discovery.capabilities.events {
             let page = client.list_events_page(ListEventsParams::default()).await?;
             println!("Event descriptors: {}", page.events.len());
