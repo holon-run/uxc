@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub mod error;
+pub mod profile;
 pub mod transport;
 pub mod types;
 
