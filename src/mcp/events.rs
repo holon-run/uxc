@@ -168,7 +168,9 @@ impl McpClient {
                         .await
                 }
                 Session::Http(transport) => {
-                    transport.call_events(method, params, &capabilities).await
+                    transport
+                        .call_events(method.name(), params, &capabilities)
+                        .await
                 }
             }
         })

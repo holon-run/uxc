@@ -2436,10 +2436,11 @@ impl McpSessionManager {
             return Ok((session, true));
         }
 
-        let transport = adapters::mcp::McpRemoteTransport::with_auth_and_timeout(
+        let transport = adapters::mcp::McpRemoteTransport::with_auth_timeout_and_handle(
             resolved.clone(),
             auth_profile,
             request_timeout.unwrap_or_else(|| Duration::from_secs(30)),
+            adapters::mcp::auth_handle::disk_auth_handle(),
         )?;
         let capabilities = transport.initialize().await?.capabilities;
         transport.initialized().await?;
@@ -5372,7 +5373,7 @@ impl DaemonRuntime {
                     let name = params["name"].as_str().unwrap_or_default().to_owned();
                     let data = session
                         .transport
-                        .call_events(method, params, &capabilities)
+                        .call_events(method.name(), params, &capabilities)
                         .await
                         .map_err(|err| method.call_error(&name, err))?;
                     return Ok(McpCallOutcome {
@@ -10289,9 +10290,10 @@ async fn resolve_mcp_http_endpoint(
     auth_profile: Option<Profile>,
 ) -> Result<adapters::mcp::ResolvedMcpHttpTransport> {
     for candidate in http_endpoint_candidates(url) {
-        match adapters::mcp::http_transport::McpHttpTransport::probe_initialize_with_reason(
+        match adapters::mcp::http_transport::McpHttpTransport::probe_initialize_with_reason_with_handle(
             &candidate,
             auth_profile.clone(),
+            adapters::mcp::auth_handle::disk_auth_handle(),
         )
         .await
         {
@@ -10323,6 +10325,17 @@ async fn resolve_mcp_http_endpoint(
 }
 
 fn map_runtime_error_code(err: &anyhow::Error) -> i32 {
+    for cause in err.chain() {
+        if let Some(auth_err) = cause.downcast_ref::<uxc_mcp::error::McpAuthError>() {
+            return match auth_err {
+                uxc_mcp::error::McpAuthError::OAuthRequired(_) => ERR_OAUTH_REQUIRED,
+                uxc_mcp::error::McpAuthError::OAuthRefreshFailed(_) => ERR_OAUTH_REFRESH_FAILED,
+                uxc_mcp::error::McpAuthError::OAuthScopeInsufficient(_) => {
+                    ERR_OAUTH_SCOPE_INSUFFICIENT
+                }
+            };
+        }
+    }
     if let Some(uxc_err) = err.downcast_ref::<UxcError>() {
         return match uxc_err {
             UxcError::ProtocolDetectionFailed(_) | UxcError::UnsupportedProtocol(_) => {
