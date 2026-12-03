@@ -2,9 +2,10 @@
 
 #![allow(dead_code)]
 
+use super::auth_handle::{disk_auth_handle, HttpAuthHandle};
 use super::types::*;
 use super::{McpExecutionOptions, TransportFailure};
-use crate::auth::{self, oauth, AuthType, Profile, Profiles};
+use crate::auth::{oauth, AuthType, Profile};
 use crate::error::UxcError;
 use crate::error::{
     structured_error_from_anyhow, structured_error_from_jsonrpc_error, StructuredError,
@@ -114,6 +115,8 @@ pub struct McpHttpTransport {
     auth_profile: Arc<Mutex<Option<Profile>>>,
     /// Host-owned credentials used by embedded callers; never persisted by UXC.
     managed_credentials: Option<ManagedCredentials>,
+    /// Injectable authentication behaviour (refresh + persistence).
+    auth_handle: Arc<dyn HttpAuthHandle>,
     /// Lock for OAuth refresh operations
     oauth_refresh_lock: Arc<Mutex<()>>,
     /// Buffered server notifications received from the optional SSE GET stream.
@@ -146,6 +149,8 @@ pub struct LegacySseTransport {
     connect_url: String,
     next_id: Arc<Mutex<i64>>,
     auth_profile: Arc<Mutex<Option<Profile>>>,
+    /// Injectable authentication behaviour (refresh + persistence).
+    auth_handle: Arc<dyn HttpAuthHandle>,
     oauth_refresh_lock: Arc<Mutex<()>>,
     connect_lock: Arc<Mutex<()>>,
     session: Arc<Mutex<Option<LegacySseSession>>>,
@@ -173,26 +178,6 @@ struct SseEvent {
     data: String,
 }
 
-async fn persist_profile_update(profile: &Profile) -> Result<()> {
-    let Some(profile_name) = profile.name.clone() else {
-        return Ok(());
-    };
-
-    let mut stored = profile.clone();
-    stored.name = None;
-
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut profiles = Profiles::load_profiles()?;
-        profiles.set_profile(profile_name, stored)?;
-        profiles.save_profiles()?;
-        Ok(())
-    })
-    .await
-    .context("Failed to persist refreshed OAuth profile")??;
-
-    Ok(())
-}
-
 impl McpHttpTransport {
     /// Create a new HTTP transport connected to the given URL
     pub fn new(url: String) -> Result<Self> {
@@ -210,6 +195,23 @@ impl McpHttpTransport {
         request_timeout: Duration,
     ) -> Result<Self> {
         Self::with_auth_timeout_and_era(url, auth_profile, request_timeout, McpProtocolEra::Legacy)
+    }
+
+    /// Create a new HTTP transport with an injected auth behaviour handle.
+    pub fn with_auth_handle(
+        url: String,
+        auth_profile: Option<Profile>,
+        request_timeout: Duration,
+        auth_handle: Arc<dyn HttpAuthHandle>,
+    ) -> Result<Self> {
+        let mut transport = Self::with_auth_timeout_and_era(
+            url,
+            auth_profile,
+            request_timeout,
+            McpProtocolEra::Legacy,
+        )?;
+        transport.auth_handle = auth_handle;
+        Ok(transport)
     }
 
     fn with_auth_timeout_and_era(
@@ -265,6 +267,7 @@ impl McpHttpTransport {
             tool_catalog_loaded: Arc::new(Mutex::new(false)),
             auth_profile: Arc::new(Mutex::new(auth_profile)),
             managed_credentials: None,
+            auth_handle: disk_auth_handle(),
             oauth_refresh_lock: Arc::new(Mutex::new(())),
             notifications: Arc::new(Mutex::new(VecDeque::new())),
             event_stream_task: Arc::new(Mutex::new(None)),
@@ -586,7 +589,8 @@ impl McpHttpTransport {
     }
 
     async fn is_refreshable_profile(&self) -> bool {
-        auth::supports_refresh_retry(self.auth_profile.lock().await.as_ref())
+        self.auth_handle
+            .supports_refresh_retry(self.auth_profile.lock().await.as_ref())
     }
 
     async fn notify_managed_refresh(&self, profile: &Profile) -> Result<()> {
@@ -607,22 +611,25 @@ impl McpHttpTransport {
     async fn maybe_refresh_auth_token(&self) -> Result<()> {
         let mut profile = self.auth_profile.lock().await.clone();
         if let Some(active) = profile.as_mut() {
-            let refreshed = auth::refresh_effective_auth_profile(
-                active,
-                &self.client,
-                false,
-                60,
-                Some(&self.server_url),
-            )
-            .await
-            .map_err(|err| self.auth_error(err))?;
+            let refreshed = self
+                .auth_handle
+                .refresh_effective_auth_profile(
+                    active,
+                    &self.client,
+                    false,
+                    60,
+                    Some(&self.server_url),
+                )
+                .await
+                .map_err(|err| self.auth_error(err))?;
             if refreshed {
                 if self.managed_credentials.is_some() {
                     self.notify_managed_refresh(active)
                         .await
                         .map_err(|err| self.auth_error(err))?;
                 } else {
-                    persist_profile_update(active)
+                    self.auth_handle
+                        .persist_profile_update(active)
                         .await
                         .map_err(|err| self.auth_error(err))?;
                 }
@@ -638,18 +645,19 @@ impl McpHttpTransport {
         let mut profile = self.auth_profile.lock().await.clone().ok_or_else(|| {
             UxcError::OAuthRequired("No authentication profile available".to_string())
         })?;
-        auth::refresh_effective_auth_profile(
-            &mut profile,
-            &self.client,
-            true,
-            60,
-            Some(&self.server_url),
-        )
-        .await?;
+        self.auth_handle
+            .refresh_effective_auth_profile(
+                &mut profile,
+                &self.client,
+                true,
+                60,
+                Some(&self.server_url),
+            )
+            .await?;
         if self.managed_credentials.is_some() {
             self.notify_managed_refresh(&profile).await?;
         } else {
-            persist_profile_update(&profile).await?;
+            self.auth_handle.persist_profile_update(&profile).await?;
         }
         *self.auth_profile.lock().await = Some(profile);
 
@@ -964,6 +972,7 @@ impl McpHttpTransport {
             std::time::Duration::from_secs(PROBE_TIMEOUT_SECS),
             "MCP HTTP probe",
         )?;
+        let auth_handle = disk_auth_handle();
 
         let modern_context = McpProtocolContext {
             era: McpProtocolEra::Modern,
@@ -1007,19 +1016,19 @@ impl McpHttpTransport {
                 return Ok(ProbeInitializeOutcome::Success(mode));
             }
             ProbeAttemptResult::Unauthorized(reason) => {
-                if !auth::supports_refresh_retry(auth_profile.as_ref()) {
+                if !auth_handle.supports_refresh_retry(auth_profile.as_ref()) {
                     return Ok(ProbeInitializeOutcome::NotMcp(reason));
                 }
                 let profile = auth_profile
                     .as_mut()
                     .expect("oauth probe path requires auth profile");
-                if let Err(err) =
-                    auth::refresh_effective_auth_profile(profile, &client, true, 60, Some(url))
-                        .await
+                if let Err(err) = auth_handle
+                    .refresh_effective_auth_profile(profile, &client, true, 60, Some(url))
+                    .await
                 {
                     return Ok(Self::probe_auth_failure_from_refresh_error(err));
                 }
-                if let Err(err) = persist_profile_update(profile).await {
+                if let Err(err) = auth_handle.persist_profile_update(profile).await {
                     return Ok(ProbeInitializeOutcome::AuthFailed(ProbeAuthFailure {
                         code: ProbeAuthFailureCode::OAuthRefreshFailed,
                         message: format!("Failed to persist refreshed OAuth profile: {}", err),
@@ -1050,11 +1059,17 @@ impl McpHttpTransport {
         {
             ProbeAttemptResult::Success(mode) => Ok(ProbeInitializeOutcome::Success(mode)),
             ProbeAttemptResult::LegacyBootstrapRequired(reason) => {
-                Self::probe_legacy_sse_with_oauth_retry(url, &client, &mut auth_profile, reason)
-                    .await
+                Self::probe_legacy_sse_with_oauth_retry(
+                    url,
+                    &client,
+                    &mut auth_profile,
+                    reason,
+                    &auth_handle,
+                )
+                .await
             }
             ProbeAttemptResult::Unauthorized(reason) => {
-                let is_oauth = auth::supports_refresh_retry(auth_profile.as_ref());
+                let is_oauth = auth_handle.supports_refresh_retry(auth_profile.as_ref());
 
                 if !is_oauth {
                     return Ok(ProbeInitializeOutcome::NotMcp(reason));
@@ -1065,14 +1080,14 @@ impl McpHttpTransport {
                     .as_mut()
                     .expect("oauth probe path requires auth profile");
 
-                if let Err(err) =
-                    auth::refresh_effective_auth_profile(profile, &client, true, 60, Some(url))
-                        .await
+                if let Err(err) = auth_handle
+                    .refresh_effective_auth_profile(profile, &client, true, 60, Some(url))
+                    .await
                 {
                     return Ok(Self::probe_auth_failure_from_refresh_error(err));
                 }
 
-                if let Err(err) = persist_profile_update(profile).await {
+                if let Err(err) = auth_handle.persist_profile_update(profile).await {
                     return Ok(ProbeInitializeOutcome::AuthFailed(ProbeAuthFailure {
                         code: ProbeAuthFailureCode::OAuthRefreshFailed,
                         message: format!("Failed to persist refreshed OAuth profile: {}", err),
@@ -1089,6 +1104,7 @@ impl McpHttpTransport {
                             &client,
                             &mut auth_profile,
                             reason,
+                            &auth_handle,
                         )
                         .await
                     }
@@ -1202,11 +1218,12 @@ impl McpHttpTransport {
         client: &Client,
         auth_profile: &mut Option<Profile>,
         probe_reason: String,
+        auth_handle: &Arc<dyn HttpAuthHandle>,
     ) -> Result<ProbeInitializeOutcome> {
         match Self::probe_legacy_sse_once(url, client, auth_profile.as_ref()).await {
             ProbeAttemptResult::Success(mode) => Ok(ProbeInitializeOutcome::Success(mode)),
             ProbeAttemptResult::Unauthorized(reason) => {
-                let is_oauth = auth::supports_refresh_retry(auth_profile.as_ref());
+                let is_oauth = auth_handle.supports_refresh_retry(auth_profile.as_ref());
 
                 if !is_oauth {
                     return Ok(ProbeInitializeOutcome::NotMcp(format!(
@@ -1219,13 +1236,14 @@ impl McpHttpTransport {
                     .as_mut()
                     .expect("oauth probe path requires auth profile");
 
-                if let Err(err) =
-                    auth::refresh_effective_auth_profile(profile, client, true, 60, Some(url)).await
+                if let Err(err) = auth_handle
+                    .refresh_effective_auth_profile(profile, client, true, 60, Some(url))
+                    .await
                 {
                     return Ok(Self::probe_auth_failure_from_refresh_error(err));
                 }
 
-                if let Err(err) = persist_profile_update(profile).await {
+                if let Err(err) = auth_handle.persist_profile_update(profile).await {
                     return Ok(ProbeInitializeOutcome::AuthFailed(ProbeAuthFailure {
                         code: ProbeAuthFailureCode::OAuthRefreshFailed,
                         message: format!("Failed to persist refreshed OAuth profile: {}", err),
@@ -2249,6 +2267,7 @@ impl LegacySseTransport {
             connect_url: url,
             next_id: Arc::new(Mutex::new(1i64)),
             auth_profile: Arc::new(Mutex::new(auth_profile)),
+            auth_handle: disk_auth_handle(),
             oauth_refresh_lock: Arc::new(Mutex::new(())),
             connect_lock: Arc::new(Mutex::new(())),
             session: Arc::new(Mutex::new(None)),
@@ -2485,16 +2504,18 @@ impl LegacySseTransport {
     async fn maybe_refresh_auth_token(&self) -> Result<()> {
         let mut profile = self.auth_profile.lock().await.clone();
         if let Some(active) = profile.as_mut() {
-            let refreshed = auth::refresh_effective_auth_profile(
-                active,
-                &self.client,
-                false,
-                60,
-                Some(&self.connect_url),
-            )
-            .await?;
+            let refreshed = self
+                .auth_handle
+                .refresh_effective_auth_profile(
+                    active,
+                    &self.client,
+                    false,
+                    60,
+                    Some(&self.connect_url),
+                )
+                .await?;
             if refreshed {
-                persist_profile_update(active).await?;
+                self.auth_handle.persist_profile_update(active).await?;
                 *self.auth_profile.lock().await = Some(active.clone());
             }
         }
@@ -2503,7 +2524,8 @@ impl LegacySseTransport {
     }
 
     async fn is_refreshable_profile(&self) -> bool {
-        auth::supports_refresh_retry(self.auth_profile.lock().await.as_ref())
+        self.auth_handle
+            .supports_refresh_retry(self.auth_profile.lock().await.as_ref())
     }
 
     async fn force_refresh_auth_token(&self) -> Result<()> {
@@ -2511,15 +2533,16 @@ impl LegacySseTransport {
         let mut profile = self.auth_profile.lock().await.clone().ok_or_else(|| {
             UxcError::OAuthRequired("No authentication profile available".to_string())
         })?;
-        auth::refresh_effective_auth_profile(
-            &mut profile,
-            &self.client,
-            true,
-            60,
-            Some(&self.connect_url),
-        )
-        .await?;
-        persist_profile_update(&profile).await?;
+        self.auth_handle
+            .refresh_effective_auth_profile(
+                &mut profile,
+                &self.client,
+                true,
+                60,
+                Some(&self.connect_url),
+            )
+            .await?;
+        self.auth_handle.persist_profile_update(&profile).await?;
         *self.auth_profile.lock().await = Some(profile);
         Ok(())
     }
