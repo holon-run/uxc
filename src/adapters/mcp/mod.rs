@@ -2,6 +2,7 @@
 //!
 //! This module provides support for MCP servers via both stdio and HTTP transports.
 
+pub mod auth_handle;
 pub mod client;
 pub(crate) mod events;
 pub mod http_transport;
