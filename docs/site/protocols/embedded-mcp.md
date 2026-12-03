@@ -90,3 +90,24 @@ applying its own deduplication and gap policy. The page cursor and poll checkpoi
 are separate opaque values. `has_more` and `next_poll_ms` are hints for Holon's
 scheduler, not instructions to UXC. The client does not store cursors,
 acknowledge events, subscribe, or call arbitrary tools/resources/prompts.
+
+## Event streams: SEP-3415 push subscriptions
+
+When the server advertises the Events extension, `open_event_stream` sends one
+`events/stream` request for an event descriptor whose `delivery` includes
+`"stream"` and waits for the initial `notifications/events/active`
+confirmation within the normal request budget. The stream itself is
+long-lived: no request timeout applies to its lifetime, and heartbeats are the
+liveness signal.
+
+`next_event_message` returns `Active`, `Event`, `Heartbeat`, and per-occurrence
+`Error` messages, then a final `Terminated` once the server (or the transport)
+closes the subscription; after that it returns `None`. All server-supplied
+fields are untrusted. `EventStreamHandle::latest_cursor` reports the newest
+observed cursor so the caller can resume after a disconnect by opening a new
+stream with `StreamEventsParams::cursor`; reconnection and backoff policy
+belong to the host application. `close_event_stream` cancels the subscription
+(`notifications/cancelled` on stdio, stream abort on Streamable HTTP).
+
+At most one stream is open per client at a time; opening another while one is
+active returns a configuration error, so close the previous stream first.

@@ -4,11 +4,13 @@
 //! best effort; await [`McpClient::close`] for explicit cleanup.
 
 mod events;
+mod events_stream;
 
 pub use events::{
     EventDescriptor, EventItem, ListEventsParams, ListEventsResult, PollEventsParams,
     PollEventsResult,
 };
+pub use events_stream::{EventStreamHandle, EventStreamMessage, StreamEventsParams};
 
 use crate::adapters::mcp::types::{CallToolResult, ServerCapabilities, ServerInfo, Tool};
 use crate::adapters::mcp::{McpHttpTransport, McpStdioClient, StdioSpawnOptions};
@@ -351,6 +353,9 @@ pub struct McpClient {
     discovery: McpDiscovery,
     timeouts: McpTimeouts,
     usable: bool,
+    /// Open SEP-3415 `events/stream` push subscription, if any.
+    stream_state: Option<events_stream::StreamState>,
+    next_stream_token: u64,
 }
 
 impl McpClient {
@@ -464,6 +469,8 @@ impl McpClient {
             discovery,
             timeouts,
             usable: true,
+            stream_state: None,
+            next_stream_token: 0,
         })
     }
 
