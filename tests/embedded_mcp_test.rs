@@ -6,8 +6,8 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uxc::mcp::{
-    ListEventsParams, ManagedCredentials, McpClient, McpConnectOptions, McpEndpoint, McpError,
-    McpHttpAuth, PollEventsParams,
+    EventStreamMessage, ListEventsParams, ManagedCredentials, McpClient, McpConnectOptions,
+    McpEndpoint, McpError, McpHttpAuth, PollEventsParams, StreamEventsParams,
 };
 
 const SECRET: &str = "sensitive-fixture-value";
@@ -224,6 +224,40 @@ async fn reply(
         "tools/list" => json!({"tools": [{"name": "one"}], "nextCursor": "next"}),
         "events/list" if rpc["params"]["cursor"] == "page+/=" => {
             json!({"events": [{"name": "reading", "delivery": ["poll"]}]})
+        }
+        "events/stream" if behavior.events => {
+            let subscription = rpc["id"].clone();
+            let frame = |value: Value| format!("event: message\ndata: {}\n\n", value);
+            let body = [
+                frame(json!({
+                    "jsonrpc": "2.0", "method": "notifications/events/active",
+                    "params": {
+                        "cursor": "stream-1", "heartbeatMs": 50,
+                        "_meta": {"io.modelcontextprotocol/subscriptionId": subscription}
+                    }
+                })),
+                frame(json!({
+                    "jsonrpc": "2.0", "method": "notifications/events/event",
+                    "params": {
+                        "eventId": "reading-9", "name": "reading", "data": {"value": 7},
+                        "cursor": "stream-2",
+                        "_meta": {"io.modelcontextprotocol/subscriptionId": subscription}
+                    }
+                })),
+                frame(json!({
+                    "jsonrpc": "2.0", "method": "notifications/events/heartbeat",
+                    "params": {
+                        "cursor": "stream-2",
+                        "_meta": {"io.modelcontextprotocol/subscriptionId": subscription}
+                    }
+                })),
+                frame(json!({"jsonrpc": "2.0", "id": rpc["id"], "result": {}})),
+            ]
+            .concat();
+            return Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(Body::from(body))
+                .unwrap();
         }
         "events/list" => json!({"events": [], "nextCursor": "page+/="}),
         "events/poll" if rpc["params"]["cursor"] == "opaque+/=" => json!({
@@ -600,6 +634,64 @@ async fn poll_events_preserves_server_event_meta() {
         item._meta.as_ref(),
         Some(&json!({"groupKey": "reading", "summary": "value changed"}))
     );
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn event_stream_delivers_active_event_heartbeat_and_termination() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        events: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    let mut handle = client
+        .open_event_stream(StreamEventsParams::new("reading"))
+        .await
+        .unwrap();
+
+    let active = client.next_event_message(&mut handle).await.unwrap();
+    assert!(matches!(
+        &active,
+        EventStreamMessage::Active {
+            heartbeat_ms: Some(50),
+            truncated: false,
+            ..
+        }
+    ));
+    let event = client.next_event_message(&mut handle).await.unwrap();
+    match event {
+        EventStreamMessage::Event(item) => {
+            assert_eq!(item.event_id, "reading-9");
+            assert_eq!(item.data, json!({"value": 7}));
+        }
+        other => panic!("expected Event, got {other:?}"),
+    }
+    let heartbeat = client.next_event_message(&mut handle).await.unwrap();
+    assert!(matches!(
+        heartbeat,
+        EventStreamMessage::Heartbeat { ref cursor } if cursor.as_deref() == Some("stream-2")
+    ));
+    let terminated = client.next_event_message(&mut handle).await.unwrap();
+    assert!(matches!(terminated, EventStreamMessage::Terminated));
+    // The final JSON-RPC response closed the stream; no further messages.
+    assert!(client.next_event_message(&mut handle).await.is_none());
+    assert_eq!(handle.latest_cursor(), Some("stream-2"));
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn event_stream_rejects_servers_without_events_extension() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    let err = client
+        .open_event_stream(StreamEventsParams::new("reading"))
+        .await
+        .unwrap_err();
+    assert_eq!(err, McpError::UnsupportedCapability);
     client.close().await.unwrap();
 }
 

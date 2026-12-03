@@ -21,6 +21,7 @@ use serde_json::{json, Value as JsonValue};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -141,6 +142,63 @@ enum ToolHeaderValueType {
     String,
     Integer,
     Boolean,
+}
+
+/// One frame routed from a live SEP-3415 `events/stream` SSE response.
+#[derive(Debug, Clone)]
+pub enum HttpEventStreamFrame {
+    /// A `notifications/events/*` message that belongs to this subscription.
+    Notification(JsonRpcNotification),
+    /// The stream ended: the payload is the final `StreamEventsResult` when
+    /// the server sent one, or `None` when the response closed without it.
+    Closed(Option<JsonValue>),
+}
+
+/// Handle to an open `events/stream` push subscription.
+pub struct HttpEventStream {
+    request_id: RequestId,
+    rx: mpsc::UnboundedReceiver<HttpEventStreamFrame>,
+    task: JoinHandle<()>,
+}
+
+impl HttpEventStream {
+    /// JSON-RPC id of the underlying `events/stream` request.
+    pub fn request_id(&self) -> &RequestId {
+        &self.request_id
+    }
+
+    /// Wait for the next frame. `None` means the channel and the reader task
+    /// have both finished: the stream is over.
+    pub async fn recv(&mut self) -> Option<HttpEventStreamFrame> {
+        self.rx.recv().await
+    }
+
+    /// Cancel the subscription: abort the SSE reader, which drops the
+    /// response and closes the connection. Safe to call more than once.
+    pub fn abort(&self) {
+        self.task.abort();
+    }
+}
+
+/// Match a `notifications/events/*` params against the subscription id of its
+/// parent `events/stream` request. Servers may echo the id as a number or as
+/// the matching string.
+fn notification_subscription_id_matches(
+    params: Option<&JsonValue>,
+    request_id: &RequestId,
+) -> bool {
+    let Some(meta) = params
+        .and_then(|params| params.get("_meta"))
+        .and_then(|meta| meta.get("io.modelcontextprotocol/subscriptionId"))
+    else {
+        return false;
+    };
+    match request_id {
+        RequestId::Number(number) => {
+            meta.as_i64() == Some(*number) || meta.as_str() == Some(&number.to_string())
+        }
+        RequestId::String(string) => meta.as_str() == Some(string.as_str()),
+    }
 }
 
 #[derive(Debug)]
@@ -579,7 +637,7 @@ impl McpHttpTransport {
 
     fn request_name(request: &JsonRpcRequest) -> Result<Option<&str>> {
         let key = match request.method.as_str() {
-            "tools/call" | "prompts/get" | "events/poll" => "name",
+            "tools/call" | "prompts/get" | "events/poll" | "events/stream" => "name",
             "resources/read" => "uri",
             _ => return Ok(None),
         };
@@ -973,6 +1031,87 @@ impl McpHttpTransport {
                         format!("Failed to read MCP HTTP event stream chunk: {}", err),
                     )
                     .await;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Read the SSE response of an `events/stream` POST, routing frames that
+    /// belong to this subscription to the caller and everything else to the
+    /// shared notification queue. The stream ends when the final JSON-RPC
+    /// response frame arrives or the response body closes.
+    async fn run_event_stream_reader(
+        mut response: reqwest::Response,
+        request_id: RequestId,
+        tx: mpsc::UnboundedSender<HttpEventStreamFrame>,
+        notifications: Arc<Mutex<VecDeque<JsonRpcNotification>>>,
+    ) {
+        let mut buffer = String::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    let chunk_str = String::from_utf8_lossy(&chunk);
+                    if buffer.len() + chunk_str.len() > MAX_STREAM_BODY_BYTES {
+                        let _ = tx.send(HttpEventStreamFrame::Closed(None));
+                        return;
+                    }
+                    buffer.push_str(&chunk_str);
+                    match LegacySseTransport::drain_sse_events(&mut buffer) {
+                        Ok(events) => {
+                            for event in events {
+                                if event.event_type != "message" {
+                                    continue;
+                                }
+                                let Ok(value) = serde_json::from_str::<JsonValue>(&event.data)
+                                else {
+                                    let _ = tx.send(HttpEventStreamFrame::Closed(None));
+                                    return;
+                                };
+                                if value.get("method").is_some() {
+                                    let Ok(notification) =
+                                        serde_json::from_value::<JsonRpcNotification>(value)
+                                    else {
+                                        let _ = tx.send(HttpEventStreamFrame::Closed(None));
+                                        return;
+                                    };
+                                    if notification_subscription_id_matches(
+                                        notification.params.as_ref(),
+                                        &request_id,
+                                    ) {
+                                        let _ = tx
+                                            .send(HttpEventStreamFrame::Notification(notification));
+                                    } else {
+                                        Self::push_notification(&notifications, notification).await;
+                                    }
+                                } else if value.get("id").is_some() {
+                                    let Ok(parsed) =
+                                        serde_json::from_value::<JsonRpcResponse>(value)
+                                    else {
+                                        let _ = tx.send(HttpEventStreamFrame::Closed(None));
+                                        return;
+                                    };
+                                    if parsed.id == request_id {
+                                        let _ = tx.send(HttpEventStreamFrame::Closed(Some(
+                                            parsed.result.unwrap_or(JsonValue::Null),
+                                        )));
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            let _ = tx.send(HttpEventStreamFrame::Closed(None));
+                            return;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let _ = tx.send(HttpEventStreamFrame::Closed(None));
+                    return;
+                }
+                Err(_) => {
+                    let _ = tx.send(HttpEventStreamFrame::Closed(None));
                     return;
                 }
             }
@@ -2127,6 +2266,97 @@ impl McpHttpTransport {
     /// List available prompts
     pub async fn list_prompts(&self) -> Result<Vec<Prompt>> {
         Ok(self.list_prompts_catalog().await?.items)
+    }
+
+    /// Open a long-lived SEP-3415 `events/stream` push subscription.
+    ///
+    /// The request is sent as a POST and the SSE response stream is read by a
+    /// background task. Frames whose subscription id matches this request are
+    /// delivered through [`HttpEventStream::recv`]; unrelated notifications
+    /// keep flowing into the shared notification queue. The stream ends when
+    /// the server sends the final `StreamEventsResult` frame or closes the
+    /// response. Cancel with [`HttpEventStream::abort`], which closes the
+    /// underlying response and releases the subscription.
+    pub async fn start_event_stream(
+        &self,
+        params: JsonValue,
+        capabilities: &JsonValue,
+    ) -> Result<HttpEventStream> {
+        if self.protocol_context.era != McpProtocolEra::Modern {
+            bail!("events/stream requires modern MCP");
+        }
+        self.maybe_refresh_auth_token().await?;
+
+        let id = {
+            let mut next_id = self.next_id.lock().await;
+            let id = RequestId::Number(*next_id);
+            *next_id += 1;
+            id
+        };
+        let params = Some(
+            self.protocol_context
+                .modern_request_params_with_capabilities(Some(params), Some(capabilities))?,
+        );
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: id.clone(),
+            method: "events/stream".to_string(),
+            params,
+        };
+        let mut response = self.send_jsonrpc_request(&request, &[]).await?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && self.is_refreshable_profile().await
+        {
+            self.force_refresh_auth_token().await?;
+            response = self.send_jsonrpc_request(&request, &[]).await?;
+        }
+        let status = response.status();
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "Unable to read response body".to_string());
+            Self::map_http_error(status, &body, None)?;
+            unreachable!("map_http_error should always return an error");
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !content_type.contains("text/event-stream") {
+            // An invalid subscription answers immediately with a JSON-RPC
+            // error body instead of opening a stream.
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "Unable to read response body".to_string());
+            if let Ok(parsed) = serde_json::from_str::<JsonRpcResponse>(&body) {
+                if let Some(error) = parsed.error {
+                    return Err(structured_error_from_jsonrpc_error(
+                        error.code,
+                        &error.message,
+                        error.data.as_ref(),
+                        "EXECUTION_FAILED",
+                    )
+                    .into());
+                }
+            }
+            bail!("events/stream HTTP response must use text/event-stream");
+        }
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let notifications = self.notifications.clone();
+        let reader_id = id.clone();
+        let task = tokio::spawn(async move {
+            Self::run_event_stream_reader(response, reader_id, tx, notifications).await;
+        });
+        Ok(HttpEventStream {
+            request_id: id,
+            rx,
+            task,
+        })
     }
 
     pub async fn list_prompts_catalog(&self) -> Result<PromptsCatalog> {

@@ -34,6 +34,11 @@ pub struct McpStdioClient {
     server_info: Option<ServerInfo>,
     instructions: Option<String>,
     subscription: Option<StdioLongLivedRequest>,
+    /// Live SEP-3415 `events/stream` long-lived request, if any.
+    // Only used by the event-stream methods above; see `start_event_stream`
+    // for the dead_code rationale in the bin target.
+    #[allow(dead_code)]
+    event_stream: Option<StdioLongLivedRequest>,
 }
 
 impl McpStdioClient {
@@ -177,6 +182,7 @@ impl McpStdioClient {
                         server_info,
                         instructions: discover.instructions,
                         subscription: None,
+                        event_stream: None,
                     });
                 }
                 Err(err) => tracing::debug!(
@@ -233,6 +239,7 @@ impl McpStdioClient {
             server_info: init_result.serverInfo,
             instructions: init_result.instructions,
             subscription: None,
+            event_stream: None,
         })
     }
 
@@ -388,6 +395,82 @@ impl McpStdioClient {
                 reason,
                 error = %err,
                 "Failed to send MCP subscription cancellation after local cleanup"
+            );
+        }
+        Ok(())
+    }
+
+    /// Open a SEP-3415 `events/stream` push subscription. Notifications are
+    /// buffered in the shared notification queue and the final result is
+    /// delivered through [`Self::poll_event_stream_closed`]. Only one event
+    /// stream is tracked at a time; opening a new one cancels the previous.
+    // Only consumed by the embedded `uxc::mcp` events_stream module, which the
+    // CLI binary does not link; silence dead_code in the bin target.
+    #[allow(dead_code)]
+    pub async fn start_event_stream(
+        &mut self,
+        params: JsonValue,
+        capabilities: &JsonValue,
+    ) -> Result<RequestId> {
+        if self.protocol_context.era != McpProtocolEra::Modern {
+            bail!("events/stream requires modern MCP");
+        }
+        if !self.supports_events() {
+            bail!("Server does not advertise the MCP events extension");
+        }
+        self.cancel_event_stream("event stream replaced").await?;
+        let params = self
+            .protocol_context
+            .modern_request_params_with_capabilities(Some(params), Some(capabilities))?;
+        let request = self
+            .transport
+            .start_long_lived_request("events/stream", Some(params))
+            .await?;
+        let request_id = request.request_id().clone();
+        self.event_stream = Some(request);
+        Ok(request_id)
+    }
+
+    /// Poll the `events/stream` request for its final result. `Ok(Some(result))`
+    /// means the server closed the stream; `Ok(None)` means it is still open.
+    // See `start_event_stream` for the dead_code rationale.
+    #[allow(dead_code)]
+    pub fn poll_event_stream_closed(&mut self) -> Result<Option<JsonValue>> {
+        let Some(request) = self.event_stream.as_mut() else {
+            return Ok(None);
+        };
+        match McpStdioTransport::poll_long_lived_request(request) {
+            Ok(Some(result)) => {
+                self.event_stream = None;
+                Ok(Some(result))
+            }
+            Ok(None) => Ok(None),
+            Err(err) => {
+                self.event_stream = None;
+                Err(err)
+            }
+        }
+    }
+
+    /// Cancel the open `events/stream` subscription, if any, with
+    /// `notifications/cancelled` and release the local request state.
+    // See `start_event_stream` for the dead_code rationale.
+    #[allow(dead_code)]
+    pub async fn cancel_event_stream(&mut self, reason: &str) -> Result<()> {
+        let Some(request) = self.event_stream.take() else {
+            return Ok(());
+        };
+        let request_id = request.request_id().clone();
+        let cancel_result = self
+            .transport
+            .cancel_request(&request_id, Some(reason))
+            .await;
+        self.transport.forget_request(&request_id).await;
+        if let Err(err) = cancel_result {
+            tracing::debug!(
+                reason,
+                error = %err,
+                "Failed to send MCP event stream cancellation after local cleanup"
             );
         }
         Ok(())
