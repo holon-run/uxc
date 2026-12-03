@@ -194,6 +194,17 @@ impl McpClient {
 
         if confirmation.is_err() {
             self.close_event_stream_state();
+            // For stdio sessions the pending `events/stream` request stays
+            // alive server-side; send `notifications/cancelled` so the server
+            // can release it instead of waiting for the next poll.
+            if let Session::Stdio(transport) = &mut self.session {
+                if let Err(err) = transport
+                    .cancel_event_stream("event stream open timed out")
+                    .await
+                {
+                    tracing::debug!(error = %err, "Failed to cancel stdio event stream after timeout");
+                }
+            }
             return Err(McpError::Timeout);
         }
         if self
@@ -240,10 +251,11 @@ impl McpClient {
                     handle.cursor = cursor.clone();
                 }
             }
-            EventStreamMessage::Event(item) => {
-                if item.cursor.is_some() {
-                    handle.cursor = item.cursor.clone();
-                }
+            EventStreamMessage::Event(EventItem {
+                cursor: Some(cursor),
+                ..
+            }) => {
+                handle.cursor = Some(cursor.clone());
             }
             _ => {}
         }
@@ -277,9 +289,8 @@ impl McpClient {
     /// Pull one frame, waiting as needed. `None` means the stream is over and
     /// all buffered frames were delivered.
     async fn next_stream_frame_raw(&mut self) -> Option<EventStreamMessage> {
-        let (request_id, is_http) = match self.stream_state.as_ref()? {
-            state => (state.request_id.clone(), state.http.is_some()),
-        };
+        let state = self.stream_state.as_ref()?;
+        let (request_id, is_http) = (state.request_id.clone(), state.http.is_some());
         loop {
             if let Some(message) = self.pop_stream_pending() {
                 return Some(message);

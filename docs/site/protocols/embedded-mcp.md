@@ -109,5 +109,5 @@ stream with `StreamEventsParams::cursor`; reconnection and backoff policy
 belong to the host application. `close_event_stream` cancels the subscription
 (`notifications/cancelled` on stdio, stream abort on Streamable HTTP).
 
-At most one stream is open per client at a time; opening another replaces the
-previous one.
+At most one stream is open per client at a time; opening another while one is
+active returns a configuration error, so close the previous stream first.
