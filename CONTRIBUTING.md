@@ -257,6 +257,7 @@ cargo test --test '*'
 ### Code Coverage
 
 We track code coverage using `cargo-llvm-cov` and enforce a minimum of 65% line coverage.
+The Coverage workflow runs daily at 23:30 Beijing time (15:30 UTC) on `main`, not on pull requests or pushes. You can also run it manually from the Actions tab.
 
 #### Generate Coverage Report Locally
 
