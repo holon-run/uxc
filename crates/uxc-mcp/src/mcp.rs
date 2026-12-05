@@ -441,6 +441,51 @@ impl McpClient {
         Ok(self.discovery.clone())
     }
 
+    /// Return whether this client is still usable without performing an RPC.
+    ///
+    /// For stdio sessions this also checks whether the child process has exited.
+    pub fn is_usable(&mut self) -> bool {
+        if !self.usable {
+            return false;
+        }
+        if let Session::Stdio(transport) = &mut self.session {
+            if transport.child_has_exited().unwrap_or(true) {
+                self.usable = false;
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Return `"stdio"` or `"streamable_http"`.
+    pub fn transport_kind(&self) -> &'static str {
+        match &self.session {
+            Session::Stdio(_) => "stdio",
+            Session::Http(_) => "streamable_http",
+        }
+    }
+
+    /// Return the OS child PID when backed by a stdio subprocess.
+    pub fn child_id(&self) -> Option<u32> {
+        match &self.session {
+            Session::Stdio(transport) => transport.child_id(),
+            Session::Http(_) => None,
+        }
+    }
+
+    /// Drain pending server notifications and report whether
+    /// `notifications/tools/list_changed` was observed.
+    pub async fn drain_tools_list_changed(&mut self) -> bool {
+        match &mut self.session {
+            Session::Stdio(transport) => transport
+                .drain_notifications()
+                .await
+                .into_iter()
+                .any(|n| n.method == "notifications/tools/list_changed"),
+            Session::Http(_) => false,
+        }
+    }
+
     /// List tools, transparently following catalog pages within one request budget.
     /// Returns an empty catalog if the server does not advertise tools.
     pub async fn list_tools(&mut self) -> Result<Vec<McpTool>, McpError> {
