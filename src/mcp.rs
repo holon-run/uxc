@@ -4,8 +4,9 @@
 pub use uxc_mcp::{
     CredentialError, CredentialProvider, EventDescriptor, EventItem, EventStreamHandle,
     EventStreamMessage, ListEventsParams, ListEventsResult, ManagedCredentials, McpCallToolResult,
-    McpCapabilities, McpDiscovery, McpError, McpServerInfo, McpTimeouts, McpTool, PollEventsParams,
-    PollEventsResult, StreamEventsParams,
+    McpCapabilities, McpDiscovery, McpError, McpServerInfo, McpSessionPolicy, McpSessionPool,
+    McpSessionSnapshot, McpTimeouts, McpTool, PollEventsParams, PollEventsResult,
+    StreamEventsParams,
 };
 
 use serde_json::Value;

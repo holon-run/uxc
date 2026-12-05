@@ -15,12 +15,14 @@ pub mod http_client;
 pub mod http_transport;
 pub mod mcp;
 pub mod oauth;
+pub mod pool;
 pub mod profile;
 pub mod stdio_client;
 pub mod transport;
 pub mod types;
 
 pub use mcp::*;
+pub use pool::{McpSessionPolicy, McpSessionPool, McpSessionSnapshot};
 
 /// Authentication material supplied by an embedding application.
 ///
