@@ -11,11 +11,13 @@
 //! provenance belong to the embedding host via opaque `session_key` values.
 
 use crate::mcp::{
-    McpCallToolResult, McpClient, McpConnectOptions, McpDiscovery, McpError, McpTool,
+    ListEventsParams, ListEventsResult, McpCallToolResult, McpClient, McpConnectOptions,
+    McpDiscovery, McpError, McpTool,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -254,54 +256,19 @@ impl McpSessionPool {
         options: McpConnectOptions,
         policy: McpSessionPolicy,
     ) -> Result<Vec<McpTool>, McpError> {
-        let mut connect_options = Some(options);
-        for attempt in 0..2 {
-            let session = match self.lookup(session_key).await {
-                Some(existing) => {
-                    existing.update_policy_on_reuse(&policy);
-                    existing
-                }
-                None => {
-                    let opts = connect_options.take().ok_or(McpError::Disconnected)?;
-                    self.get_or_connect(session_key, opts, &policy).await?
-                }
-            };
-
-            let mut guard = session.client.lock().await;
-            let usable = guard.as_mut().is_some_and(McpClient::is_usable);
-            if !usable {
-                let dead = guard.take();
-                drop(guard);
-                self.remove_if_same(session_key, &session).await;
-                close_best_effort(session_key, dead).await;
-                if attempt == 0 && connect_options.is_some() {
-                    continue;
-                }
-                return Err(McpError::Disconnected);
-            }
-
-            let client = guard.as_mut().unwrap();
-            let list_changed = client.drain_tools_list_changed().await;
-            if list_changed {
-                session.meta.lock().unwrap().cached_tools = None;
-            }
-            if policy.cache_tools {
+        let cache_tools = policy.cache_tools;
+        self.with_usable_session(session_key, options, &policy, async |session, client| {
+            if cache_tools {
                 let cached = session.meta.lock().unwrap().cached_tools.clone();
                 if let Some(tools) = cached {
-                    touch_session(&session);
+                    touch_session(session);
                     return Ok(tools);
                 }
             }
 
             let result = client.list_tools().await;
-            let still_usable = client.is_usable();
-            if !still_usable {
-                let dead = guard.take();
-                drop(guard);
-                self.remove_if_same(session_key, &session).await;
-                close_best_effort(session_key, dead).await;
-            } else {
-                if let Ok(ref tools) = result {
+            if let Ok(tools) = &result {
+                if client.is_usable() {
                     let mut meta = session.meta.lock().unwrap();
                     meta.last_used = Instant::now();
                     meta.reuse_count = meta.reuse_count.saturating_add(1);
@@ -309,11 +276,84 @@ impl McpSessionPool {
                         meta.cached_tools = Some(tools.clone());
                     }
                 }
-                drop(guard);
             }
-            return result;
-        }
-        Err(McpError::Disconnected)
+            result
+        })
+        .await
+    }
+
+    /// Fetch one `events/list` page using the pooled session.
+    ///
+    /// Events are never cached, regardless of [`McpSessionPolicy::cache_tools`].
+    /// As with [`Self::list_tools`], connection setup is single-flight, uses
+    /// the pool's exclusive keys, and replaces an unusable pooled connection
+    /// once before the request. The pool does not retry request failures.
+    pub async fn list_events_page(
+        &self,
+        session_key: &str,
+        options: McpConnectOptions,
+        policy: McpSessionPolicy,
+        params: ListEventsParams,
+    ) -> Result<ListEventsResult, McpError> {
+        self.with_usable_session(
+            session_key,
+            options,
+            &policy,
+            async move |session, client| {
+                let page = client.list_events_page(params).await?;
+                if client.is_usable() {
+                    touch_session(session);
+                }
+                Ok(page)
+            },
+        )
+        .await
+    }
+
+    /// Enumerate the uncached event catalog from the beginning, requesting up
+    /// to `max_pages` pages of `events/list`.
+    ///
+    /// Descriptors are returned in server order. A `None` [`ListEventsResult::next_cursor`]
+    /// means the server reported the end of the catalog, including on the last
+    /// allowed page. `Some(cursor)` means the limit was reached with more pages
+    /// available; the result is incomplete.
+    ///
+    /// Holds the same pooled session for the entire walk. As with
+    /// [`Self::list_events_page`], a stale pooled session can be replaced
+    /// before the walk starts. A page error aborts the walk without returning
+    /// partial results, reconnecting mid-walk, or retrying any request. A
+    /// successful walk on a live session counts as one use, even if capped.
+    pub async fn list_events(
+        &self,
+        session_key: &str,
+        options: McpConnectOptions,
+        policy: McpSessionPolicy,
+        max_pages: NonZeroUsize,
+    ) -> Result<ListEventsResult, McpError> {
+        self.with_usable_session(session_key, options, &policy, async |session, client| {
+            let mut events = Vec::new();
+            let mut next_cursor = None;
+            for _ in 0..max_pages.get() {
+                let page = client
+                    .list_events_page(ListEventsParams {
+                        cursor: next_cursor,
+                    })
+                    .await?;
+                events.extend(page.events);
+                next_cursor = page.next_cursor;
+                if next_cursor.is_none() {
+                    break;
+                }
+            }
+            if client.is_usable() {
+                touch_session(session);
+            }
+            Ok(ListEventsResult {
+                events,
+                next_cursor,
+            })
+        })
+        .await
     }
 
     /// Invoke one tool through a pooled session.
@@ -329,16 +369,40 @@ impl McpSessionPool {
         name: &str,
         arguments: Option<Value>,
     ) -> Result<McpCallToolResult, McpError> {
+        self.with_usable_session(
+            session_key,
+            options,
+            &policy,
+            async move |session, client| {
+                let result = client.call_tool(name, arguments).await;
+                if client.is_usable() {
+                    touch_session(session);
+                }
+                result
+            },
+        )
+        .await
+    }
+
+    /// Run one operation with the per-session lock held. Only acquisition of a
+    /// usable client can be retried; the operation itself is invoked once.
+    async fn with_usable_session<T>(
+        &self,
+        session_key: &str,
+        options: McpConnectOptions,
+        policy: &McpSessionPolicy,
+        operation: impl AsyncFnOnce(&PooledSession, &mut McpClient) -> Result<T, McpError>,
+    ) -> Result<T, McpError> {
         let mut connect_options = Some(options);
         for attempt in 0..2 {
             let session = match self.lookup(session_key).await {
                 Some(existing) => {
-                    existing.update_policy_on_reuse(&policy);
+                    existing.update_policy_on_reuse(policy);
                     existing
                 }
                 None => {
                     let opts = connect_options.take().ok_or(McpError::Disconnected)?;
-                    self.get_or_connect(session_key, opts, &policy).await?
+                    self.get_or_connect(session_key, opts, policy).await?
                 }
             };
 
@@ -359,16 +423,12 @@ impl McpSessionPool {
             if client.drain_tools_list_changed().await {
                 session.meta.lock().unwrap().cached_tools = None;
             }
-            let result = client.call_tool(name, arguments.clone()).await;
-            let still_usable = client.is_usable();
-            if !still_usable {
+            let result = operation(&session, client).await;
+            if !client.is_usable() {
                 let dead = guard.take();
                 drop(guard);
                 self.remove_if_same(session_key, &session).await;
                 close_best_effort(session_key, dead).await;
-            } else {
-                touch_session(&session);
-                drop(guard);
             }
             return result;
         }
