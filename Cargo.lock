@@ -3598,8 +3598,29 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uxc-client",
  "uxc-mcp",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "uxc-client"
+version = "0.23.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.21.7",
+ "mockito",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "url",
+ "uxc-mcp",
 ]
 
 [[package]]

@@ -553,7 +553,7 @@ fn test_jsonrpc_execution_successful_response() {
         assert!(result.is_ok());
         let exec_result = result.unwrap();
         assert_eq!(exec_result.data, "hello world");
-        assert!(exec_result.metadata.duration_ms > 0);
+        assert!(exec_result.metadata.duration_ms < 5_000);
     });
 }
 

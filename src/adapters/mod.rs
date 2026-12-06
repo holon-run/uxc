@@ -15,7 +15,6 @@ pub mod openapi;
 use crate::error::UxcError;
 use anyhow::Result;
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -121,55 +120,50 @@ impl ProtocolType {
     }
 }
 
-/// Operation metadata
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Operation {
-    pub operation_id: String,
-    pub display_name: String,
-    pub description: Option<String>,
-    pub parameters: Vec<Parameter>,
-    #[allow(dead_code)]
-    pub return_type: Option<String>,
+pub use uxc_client::{ExecutionMetadata, ExecutionResult, Operation, OperationDetail, Parameter};
+
+pub(crate) struct CliSchemaCacheBridge(pub std::sync::Arc<dyn crate::cache::Cache>);
+
+impl uxc_client::SchemaCache for CliSchemaCacheBridge {
+    fn get(&self, key: &str) -> Result<uxc_client::SchemaCacheResult> {
+        match self.0.get(key)? {
+            crate::cache::CacheResult::Hit(schema) => {
+                Ok(uxc_client::SchemaCacheResult::Hit(schema))
+            }
+            crate::cache::CacheResult::Miss => Ok(uxc_client::SchemaCacheResult::Miss),
+            crate::cache::CacheResult::Bypassed => Ok(uxc_client::SchemaCacheResult::Bypassed),
+        }
+    }
+
+    fn put(&self, key: &str, schema: &Value) -> Result<()> {
+        self.0.put(key, schema)
+    }
 }
 
-/// Parameter definition
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Parameter {
-    pub name: String,
-    pub param_type: String,
-    pub required: bool,
-    pub description: Option<String>,
-}
-
-/// Rich operation metadata for progressive discovery
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OperationDetail {
-    pub operation_id: String,
-    pub display_name: String,
-    pub description: Option<String>,
-    pub parameters: Vec<Parameter>,
-    pub return_type: Option<String>,
-    pub input_schema: Option<Value>,
-}
-
-/// Execution result
-#[derive(Debug, Clone)]
-pub struct ExecutionResult {
-    pub data: Value,
-    #[allow(dead_code)]
-    pub metadata: ExecutionMetadata,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExecutionMetadata {
-    #[allow(dead_code)]
-    pub duration_ms: u64,
-    #[allow(dead_code)]
-    pub operation: String,
-    #[allow(dead_code)]
-    pub response_status_code: Option<u16>,
-    #[allow(dead_code)]
-    pub response_headers: HashMap<String, String>,
+pub(crate) fn map_client_adapter_error(err: anyhow::Error) -> anyhow::Error {
+    match err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<uxc_client::AdapterError>())
+    {
+        Some(uxc_client::AdapterError::SchemaRetrievalFailed(msg)) => {
+            UxcError::SchemaRetrievalFailed(msg.clone()).into()
+        }
+        Some(uxc_client::AdapterError::OperationNotFound(op)) => {
+            UxcError::OperationNotFound(op.clone()).into()
+        }
+        Some(uxc_client::AdapterError::InvalidArguments(msg)) => {
+            UxcError::InvalidArguments(msg.clone()).into()
+        }
+        Some(uxc_client::AdapterError::HttpError {
+            status_code,
+            message,
+        }) => UxcError::HttpError {
+            status_code: *status_code,
+            message: message.clone(),
+        }
+        .into(),
+        None => err,
+    }
 }
 
 /// Adapter trait - must be implemented by all protocol adapters

@@ -12,7 +12,7 @@ keywords = ["cli", "rpc", "openapi", "graphql", "mcp"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace]
-members = ["crates/uxc-mcp"]
+members = ["crates/uxc-mcp", "crates/uxc-client"]
 exclude = ["examples/embedded-mcp"]
 resolver = "2"
 
@@ -89,8 +89,9 @@ tonic-reflection = { version = "0.14", default-features = false, features = ["se
 tonic-prost = { version = "0.14", optional = true }
 prost-types = "0.14"
 
-# MCP Support (placeholder - adjust as needed)
+# MCP and embedded protocol client crates
 uxc-mcp = { path = "crates/uxc-mcp" }
+uxc-client = { path = "crates/uxc-client" }
 
 [dev-dependencies]
 hyper = { version = "0.14", features = ["http1", "server", "stream", "tcp"] }

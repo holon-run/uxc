@@ -5,8 +5,10 @@ pub use uxc_mcp::http_client::build_resilient_http_client;
 use reqwest::Client;
 use std::time::Duration;
 
+#[allow(dead_code)]
 const DEFAULT_USER_AGENT: &str = concat!("uxc/", env!("CARGO_PKG_VERSION"));
 
+#[allow(dead_code)]
 pub fn default_http_client(usage: &str) -> Client {
     build_resilient_http_client(Duration::from_secs(30), usage).unwrap_or_else(|err| {
         tracing::warn!(

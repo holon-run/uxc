@@ -1,0 +1,33 @@
+[package]
+name = "uxc-client"
+version = "0.23.1"
+edition = "2021"
+description = "Embedder-friendly, feature-gated OpenAPI, GraphQL, and JSON-RPC client library without CLI/store/gRPC coupling"
+license = "MIT"
+repository = "https://github.com/holon-run/uxc"
+
+[features]
+default = ["openapi", "graphql", "jsonrpc"]
+openapi = ["dep:percent-encoding"]
+graphql = []
+jsonrpc = []
+mcp = []
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+base64 = "0.21"
+percent-encoding = { version = "2.3", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+tokio = { version = "1.35", features = ["fs", "sync", "time", "macros", "rt"] }
+tracing = "0.1"
+url = "2.4"
+uxc-mcp = { path = "../uxc-mcp" }
+
+[dev-dependencies]
+mockito = "1.2"
+# tempfile 3.10 has issues with this project's pinned getrandom 0.2, use older version
+tempfile = ">=3.8, <3.10"

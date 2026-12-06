@@ -164,6 +164,13 @@ jobs:
           cargo build --locked --features test-server --bin uxc-test-mcp-stdio-server
           cargo check --locked -p uxc-mcp
           ! cargo tree --locked -p uxc-mcp -e normal | grep -E '(^| )(rusqlite|libsqlite3-sys|tonic|prost|graphql_client|openapiv3|mailparse|clap)( |$)'
+          cargo check --locked -p uxc-client --all-targets
+          cargo check --locked -p uxc-client --no-default-features --features openapi
+          cargo check --locked -p uxc-client --no-default-features --features graphql
+          cargo check --locked -p uxc-client --no-default-features --features jsonrpc
+          cargo check --locked -p uxc-client --all-features
+          cargo clippy --locked -p uxc-client --all-targets -- -D warnings
+          ! cargo tree --locked -p uxc-client -e normal | grep -E '(^| )(rusqlite|libsqlite3-sys|tonic|prost|graphql_client|openapiv3|mailparse|clap)( |$)'
           cargo check --manifest-path examples/embedded-mcp/Cargo.toml
           embedded_tree="$(cargo tree --manifest-path examples/embedded-mcp/Cargo.toml -e normal,build)"
           if grep -E '(^| )(uxc|rusqlite|libsqlite3-sys|tonic)( |$)' <<< "$embedded_tree"; then
