@@ -522,12 +522,13 @@ async fn credential_provider_refreshes_on_401_and_errors_redact_secrets() {
         "fresh-secret-2",   // /throttled -> 429
     ]);
 
-    let client = UxcClient::new(
+    let client = UxcClient::new_with_allowed_origin(
         UxcClientOptions::new(ClientProtocol::OpenApi, server.url())
             .with_schema_url(schema_url)
             .with_auth(ClientAuth::Managed(
                 ManagedCredentials::default().with_provider(provider),
             )),
+        &server.url(),
     )
     .unwrap();
 

@@ -11,6 +11,9 @@ pub mod cache;
 pub mod error;
 pub mod schema_mapping;
 
+#[cfg(any(feature = "openapi", feature = "graphql", feature = "jsonrpc"))]
+mod http;
+
 #[cfg(feature = "graphql")]
 pub mod graphql;
 #[cfg(feature = "jsonrpc")]

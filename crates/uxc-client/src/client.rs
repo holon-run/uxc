@@ -8,6 +8,7 @@ use crate::adapter::{ProtocolAdapter, ProtocolType};
 use crate::auth::ClientAuth;
 use crate::cache::InMemorySchemaCache;
 use crate::error::{redact_secrets, AdapterError, ClientError};
+use crate::http::{matches_origin, HttpTransport, OutboundRejection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -185,6 +186,42 @@ pub struct UxcClient {
 impl UxcClient {
     /// Construct a new client after validating `options`.
     pub fn new(options: UxcClientOptions) -> Result<Self, ClientError> {
+        Self::new_inner(options, None)
+    }
+
+    /// Constrain HTTP requests to a single origin approved by the host.
+    ///
+    /// `approved_origin` must be an HTTP(S) origin (scheme, host, and optional
+    /// port), without credentials, path other than `/`, query, or fragment.
+    /// The endpoint and final URLs for remote schema requests, invocations and
+    /// auth retries must match it. Local schema files still work. This mode
+    /// does not follow redirects (even same-origin ones) or use system proxies.
+    /// This is a URL-origin check, not an IP or network egress allowlist.
+    pub fn new_with_allowed_origin(
+        options: UxcClientOptions,
+        approved_origin: &str,
+    ) -> Result<Self, ClientError> {
+        let origin = Url::parse(approved_origin)
+            .ok()
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.host().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+            .ok_or_else(|| {
+                ClientError::Configuration("approved origin must be an HTTP(S) origin".to_string())
+            })?;
+        Self::new_inner(options, Some(origin.origin()))
+    }
+
+    fn new_inner(
+        options: UxcClientOptions,
+        allowed_origin: Option<url::Origin>,
+    ) -> Result<Self, ClientError> {
         let endpoint = options.endpoint_url.trim();
         let parsed = Url::parse(endpoint)
             .map_err(|_| ClientError::Configuration("invalid endpoint URL".to_string()))?;
@@ -199,13 +236,29 @@ impl UxcClient {
             ));
         }
 
+        let transport = allowed_origin
+            .map(|origin| {
+                if !matches_origin(&parsed, &origin) {
+                    return Err(ClientError::Configuration(
+                        "endpoint URL is outside the approved HTTP origin".to_string(),
+                    ));
+                }
+                HttpTransport::origin_bound(origin).map_err(|_| {
+                    ClientError::Configuration(
+                        "failed to create origin-bound HTTP client".to_string(),
+                    )
+                })
+            })
+            .transpose()?;
+
         let schema_cache = Arc::new(InMemorySchemaCache::new());
         let cache_dyn: Arc<dyn crate::cache::SchemaCache> = schema_cache.clone();
 
         let inner = match options.protocol {
             #[cfg(feature = "openapi")]
             ClientProtocol::OpenApi => {
-                let mut adapter = OpenAPIAdapter::new()
+                let mut adapter = transport
+                    .map_or_else(OpenAPIAdapter::new, OpenAPIAdapter::with_transport)
                     .with_cache(cache_dyn)
                     .with_timeout(Some(options.timeout))
                     .with_schema_url_override(options.schema_url)
@@ -217,7 +270,8 @@ impl UxcClient {
             }
             #[cfg(feature = "graphql")]
             ClientProtocol::GraphQl => {
-                let mut adapter = GraphQLAdapter::new()
+                let mut adapter = transport
+                    .map_or_else(GraphQLAdapter::new, GraphQLAdapter::with_transport)
                     .with_cache(cache_dyn)
                     .with_timeout(Some(options.timeout));
                 if let ClientAuth::Managed(creds) = options.auth {
@@ -227,7 +281,8 @@ impl UxcClient {
             }
             #[cfg(feature = "jsonrpc")]
             ClientProtocol::JsonRpc => {
-                let mut adapter = JsonRpcAdapter::new()
+                let mut adapter = transport
+                    .map_or_else(JsonRpcAdapter::new, JsonRpcAdapter::with_transport)
                     .with_cache(cache_dyn)
                     .with_timeout(Some(options.timeout))
                     .with_schema_url_override(options.schema_url);
@@ -387,6 +442,12 @@ impl UxcClient {
     }
 
     fn classify_error(&self, err: anyhow::Error) -> ClientError {
+        if let Some(rejection) = OutboundRejection::find(&err) {
+            return ClientError::Upstream {
+                status: rejection.status(),
+                message: rejection.to_string(),
+            };
+        }
         let secrets = self.inner.observed_secrets();
 
         if err.chain().any(|cause| {

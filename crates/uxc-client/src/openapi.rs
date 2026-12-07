@@ -7,6 +7,7 @@ use crate::adapter::{
 use crate::auth::{ActiveAuthSnapshot, AdapterAuthState};
 use crate::cache::{SchemaCache, SchemaCacheResult};
 use crate::error::AdapterError;
+use crate::http::{HttpTransport, OutboundRejection};
 use crate::schema_mapping::{BuiltinSchemaMappingResolver, SchemaMappingResolver};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -19,12 +20,11 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 use uxc_mcp::auth_handle::HttpAuthHandle;
-use uxc_mcp::http_client::build_resilient_http_client;
 use uxc_mcp::profile::{Profile, ResolvedRequestAuth};
 use uxc_mcp::ManagedCredentials;
 
 pub struct OpenAPIAdapter {
-    client: reqwest::Client,
+    transport: HttpTransport,
     cache: Option<Arc<dyn SchemaCache>>,
     auth: AdapterAuthState,
     schema_mapping: Arc<dyn SchemaMappingResolver>,
@@ -56,10 +56,12 @@ impl OpenAPIAdapter {
     ];
 
     pub fn new() -> Self {
-        let client = build_resilient_http_client(Duration::from_secs(30), "OpenAPI adapter")
-            .unwrap_or_else(|_| reqwest::Client::new());
+        Self::with_transport(HttpTransport::legacy("OpenAPI adapter"))
+    }
+
+    pub(crate) fn with_transport(transport: HttpTransport) -> Self {
         Self {
-            client,
+            transport,
             cache: None,
             auth: AdapterAuthState::new(),
             schema_mapping: Arc::new(BuiltinSchemaMappingResolver),
@@ -153,7 +155,7 @@ impl OpenAPIAdapter {
         F: Fn(&ActiveAuthSnapshot) -> Result<reqwest::RequestBuilder>,
     {
         self.auth
-            .send_with_auth_retry(&self.client, endpoint_hint, build_request)
+            .send_with_auth_retry(&self.transport, endpoint_hint, build_request)
             .await
     }
 
@@ -237,7 +239,8 @@ impl OpenAPIAdapter {
             .send_with_oauth_retry(schema_url, |auth| {
                 let resolved = self.resolve_schema_auth("GET", schema_url, auth)?;
                 let req = self
-                    .client
+                    .transport
+                    .client()
                     .get(&resolved.url)
                     .timeout(self.request_timeout_or(Duration::from_secs(10)))
                     .header("Accept", "application/json");
@@ -262,6 +265,7 @@ impl OpenAPIAdapter {
     async fn check_schema_url(&self, schema_url: &str) -> Result<bool> {
         match self.load_schema_document(schema_url).await {
             Ok(body) => Ok(Self::is_openapi_document(&body)),
+            Err(err) if OutboundRejection::find(&err).is_some() => Err(err),
             Err(err) => {
                 if Self::parse_schema_file_path(schema_url)?.is_some() {
                     return Err(err);
@@ -356,6 +360,7 @@ impl OpenAPIAdapter {
                         mapping.schema_url
                     );
                 }
+                Err(err) if OutboundRejection::find(&err).is_some() => return Err(err),
                 Err(err) => {
                     debug!(
                         "Failed to fetch mapped schema URL '{}': {}",
@@ -370,7 +375,8 @@ impl OpenAPIAdapter {
                 .send_with_oauth_retry(&full_url, |auth| {
                     let resolved = self.resolve_schema_auth("GET", &full_url, auth)?;
                     let req = self
-                        .client
+                        .transport
+                        .client()
                         .get(&resolved.url)
                         .timeout(self.request_timeout_or(Duration::from_secs(2)))
                         .header("Accept", "application/json");
@@ -379,6 +385,7 @@ impl OpenAPIAdapter {
                 .await
             {
                 Ok(r) => r,
+                Err(err) if OutboundRejection::find(&err).is_some() => return Err(err),
                 Err(_) => continue,
             };
 
@@ -2066,15 +2073,16 @@ impl ProtocolAdapter for OpenAPIAdapter {
                         }
                     }
                 };
+                let client = self.transport.client();
                 let mut req = match method.as_str() {
-                    "get" => self.client.get(&full_url.url),
-                    "post" => self.client.post(&full_url.url),
-                    "put" => self.client.put(&full_url.url),
-                    "delete" => self.client.delete(&full_url.url),
-                    "patch" => self.client.patch(&full_url.url),
-                    "head" => self.client.head(&full_url.url),
-                    "options" => self.client.request(reqwest::Method::OPTIONS, &full_url.url),
-                    "trace" => self.client.request(reqwest::Method::TRACE, &full_url.url),
+                    "get" => client.get(&full_url.url),
+                    "post" => client.post(&full_url.url),
+                    "put" => client.put(&full_url.url),
+                    "delete" => client.delete(&full_url.url),
+                    "patch" => client.patch(&full_url.url),
+                    "head" => client.head(&full_url.url),
+                    "options" => client.request(reqwest::Method::OPTIONS, &full_url.url),
+                    "trace" => client.request(reqwest::Method::TRACE, &full_url.url),
                     _ => {
                         return Err(AdapterError::InvalidArguments(format!(
                             "Unsupported HTTP method: {}",

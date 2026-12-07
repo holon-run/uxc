@@ -12,6 +12,7 @@ use crate::adapter::{
 };
 use crate::auth::AdapterAuthState;
 use crate::cache::{SchemaCache, SchemaCacheResult};
+use crate::http::{HttpTransport, OutboundRejection};
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use serde_json::{Map, Value};
@@ -20,7 +21,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info};
 use uxc_mcp::auth_handle::HttpAuthHandle;
-use uxc_mcp::http_client::build_resilient_http_client;
 use uxc_mcp::profile::Profile;
 use uxc_mcp::ManagedCredentials;
 
@@ -33,7 +33,7 @@ pub struct PreparedGraphQLOperation {
 }
 
 pub struct GraphQLAdapter {
-    client: reqwest::Client,
+    transport: HttpTransport,
     cache: Option<Arc<dyn SchemaCache>>,
     auth: AdapterAuthState,
     force_refresh_schema: bool,
@@ -46,10 +46,12 @@ impl GraphQLAdapter {
     const MAX_SELECTION_FIELDS_PER_OBJECT: usize = 12;
 
     pub fn new() -> Self {
-        let client = build_resilient_http_client(Duration::from_secs(30), "GraphQL adapter")
-            .unwrap_or_else(|_| reqwest::Client::new());
+        Self::with_transport(HttpTransport::legacy("GraphQL adapter"))
+    }
+
+    pub(crate) fn with_transport(transport: HttpTransport) -> Self {
         Self {
-            client,
+            transport,
             cache: None,
             auth: AdapterAuthState::new(),
             force_refresh_schema: false,
@@ -102,10 +104,11 @@ impl GraphQLAdapter {
         timeout: Option<Duration>,
     ) -> Result<reqwest::Response> {
         self.auth
-            .send_with_auth_retry(&self.client, url, |auth| {
+            .send_with_auth_retry(&self.transport, url, |auth| {
                 let resolved = auth.resolve_request_auth("POST", url, false)?;
                 let mut req = self
-                    .client
+                    .transport
+                    .client()
                     .post(&resolved.url)
                     .header("Content-Type", "application/json");
                 if let Some(timeout) = timeout {
@@ -1269,6 +1272,7 @@ impl ProtocolAdapter for GraphQLAdapter {
             .await
         {
             Ok(r) => r,
+            Err(err) if OutboundRejection::find(&err).is_some() => return Err(err),
             Err(_) => return Ok(false),
         };
 

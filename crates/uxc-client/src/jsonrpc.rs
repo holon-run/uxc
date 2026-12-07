@@ -11,6 +11,7 @@ use crate::adapter::{
 use crate::auth::{ActiveAuthSnapshot, AdapterAuthState};
 use crate::cache::{SchemaCache, SchemaCacheResult};
 use crate::error::AdapterError;
+use crate::http::{HttpTransport, OutboundRejection};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
@@ -21,7 +22,6 @@ use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info};
 use uxc_mcp::auth_handle::HttpAuthHandle;
-use uxc_mcp::http_client::build_resilient_http_client;
 use uxc_mcp::profile::Profile;
 use uxc_mcp::ManagedCredentials;
 
@@ -32,7 +32,7 @@ struct ResolvedOpenRpc {
 }
 
 pub struct JsonRpcAdapter {
-    client: reqwest::Client,
+    transport: HttpTransport,
     cache: Option<Arc<dyn SchemaCache>>,
     auth: AdapterAuthState,
     force_refresh_schema: bool,
@@ -47,10 +47,12 @@ impl JsonRpcAdapter {
     const OPENRPC_WELL_KNOWN_SUFFIX: &'static str = "/.well-known/openrpc.json";
 
     pub fn new() -> Self {
-        let client = build_resilient_http_client(Duration::from_secs(30), "JSON-RPC adapter")
-            .unwrap_or_else(|_| reqwest::Client::new());
+        Self::with_transport(HttpTransport::legacy("JSON-RPC adapter"))
+    }
+
+    pub(crate) fn with_transport(transport: HttpTransport) -> Self {
         Self {
-            client,
+            transport,
             cache: None,
             auth: AdapterAuthState::new(),
             force_refresh_schema: false,
@@ -113,7 +115,7 @@ impl JsonRpcAdapter {
         F: Fn(&ActiveAuthSnapshot) -> Result<reqwest::RequestBuilder>,
     {
         self.auth
-            .send_with_auth_retry(&self.client, endpoint_hint, build_request)
+            .send_with_auth_retry(&self.transport, endpoint_hint, build_request)
             .await
     }
 
@@ -195,7 +197,8 @@ impl JsonRpcAdapter {
             .send_with_oauth_retry(schema_url, |auth| {
                 let resolved = auth.resolve_request_auth("GET", schema_url, false)?;
                 let req = self
-                    .client
+                    .transport
+                    .client()
                     .get(&resolved.url)
                     .timeout(self.request_timeout_or(Duration::from_secs(5)))
                     .header("Accept", "application/json");
@@ -540,7 +543,8 @@ impl JsonRpcAdapter {
             .send_with_oauth_retry(url, |auth| {
                 let resolved = auth.resolve_request_auth("POST", url, false)?;
                 let req = self
-                    .client
+                    .transport
+                    .client()
                     .post(&resolved.url)
                     .timeout(self.request_timeout_or(Duration::from_secs(3)))
                     .header("Content-Type", "application/json")
@@ -551,6 +555,7 @@ impl JsonRpcAdapter {
             .await
         {
             Ok(response) => response,
+            Err(err) if OutboundRejection::find(&err).is_some() => return Err(err),
             Err(_) => return Ok(None),
         };
 
@@ -587,7 +592,8 @@ impl JsonRpcAdapter {
                 .send_with_oauth_retry(&schema_url, |auth| {
                     let resolved = auth.resolve_request_auth("GET", &schema_url, false)?;
                     let req = self
-                        .client
+                        .transport
+                        .client()
                         .get(&resolved.url)
                         .timeout(self.request_timeout_or(Duration::from_secs(3)))
                         .header("Accept", "application/json");
@@ -596,6 +602,7 @@ impl JsonRpcAdapter {
                 .await
             {
                 Ok(response) => response,
+                Err(err) if OutboundRejection::find(&err).is_some() => return Err(err),
                 Err(_) => continue,
             };
 
@@ -706,7 +713,8 @@ impl JsonRpcAdapter {
             .send_with_oauth_retry(rpc_url, |auth| {
                 let resolved = auth.resolve_request_auth("POST", rpc_url, false)?;
                 let req = self
-                    .client
+                    .transport
+                    .client()
                     .post(&resolved.url)
                     .timeout(self.request_timeout_or(Duration::from_secs(30)))
                     .header("Content-Type", "application/json")
