@@ -226,19 +226,21 @@ impl AdapterAuthState {
     /// Execute an HTTP request with automatic pre-send credential fetch and
     /// single-attempt 401 refresh retry (for both host [`CredentialProvider`]
     /// and CLI [`HttpAuthHandle`]).
+    #[cfg(any(feature = "openapi", feature = "graphql", feature = "jsonrpc"))]
     pub(crate) async fn send_with_auth_retry<F>(
         &self,
-        client: &reqwest::Client,
+        transport: &crate::http::HttpTransport,
         endpoint_hint: &str,
         build_request: F,
     ) -> Result<reqwest::Response>
     where
         F: Fn(&ActiveAuthSnapshot) -> Result<reqwest::RequestBuilder>,
     {
+        let client = transport.client();
         let snapshot = self
             .load_snapshot(client, false, Some(endpoint_hint))
             .await?;
-        let mut response = build_request(&snapshot)?.send().await?;
+        let mut response = transport.send(build_request(&snapshot)?).await?;
 
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             match &snapshot {
@@ -269,7 +271,7 @@ impl AdapterAuthState {
                         };
                         if let Some(refreshed) = next {
                             let next = ActiveAuthSnapshot::Managed(refreshed);
-                            response = build_request(&next)?.send().await?;
+                            response = transport.send(build_request(&next)?).await?;
                         }
                     }
                 }
@@ -279,7 +281,7 @@ impl AdapterAuthState {
                     let refreshed = self
                         .load_snapshot(client, true, Some(endpoint_hint))
                         .await?;
-                    response = build_request(&refreshed)?.send().await?;
+                    response = transport.send(build_request(&refreshed)?).await?;
                 }
                 _ => {}
             }
@@ -299,7 +301,10 @@ impl AdapterAuthState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(feature = "openapi", feature = "graphql", feature = "jsonrpc")
+))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -378,9 +383,10 @@ mod tests {
                 ManagedCredentials::default().with_shared_provider(provider.clone()),
             );
             let url = server.url();
-            let client = reqwest::Client::new();
+            let transport = crate::http::HttpTransport::legacy("auth test");
+            let client = transport.client();
             let response = auth
-                .send_with_auth_retry(&client, &url, |snapshot| {
+                .send_with_auth_retry(&transport, &url, |snapshot| {
                     let resolved = snapshot.resolve_request_auth("POST", &url, true)?;
                     Ok(AdapterAuthState::apply_resolved_headers(
                         client.post(&resolved.url).body("fixed request"),

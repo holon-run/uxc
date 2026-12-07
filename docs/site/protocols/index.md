@@ -35,6 +35,10 @@ feel consistent across them.
 
 <!-- INDEX:START -->
 
+- [Embedded Rust HTTP API client](./embedded-http.md)
+  Rust hosts can use `uxc-client` for OpenAPI, GraphQL, and JSON-RPC discovery and invocation without embedding the CLI. The host can supply auth through `ClientAuth::Managed`, including a provider that refreshes credentials.
+  <!-- mdorigin:index kind=article -->
+
 - [Embedded Rust MCP client](./embedded-mcp.md)
   Rust applications can depend directly on `uxc-mcp` to use MCP in process on a Tokio runtime. This does not pull in the UXC CLI, daemon, SQLite, or gRPC. Streamable HTTP supports HTTPS via rustls without depending on the root `uxc` crate. Existing users of `uxc::mcp` can continue to use that API.
   <!-- mdorigin:index kind=article -->
