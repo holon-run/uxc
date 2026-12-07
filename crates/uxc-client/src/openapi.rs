@@ -935,6 +935,14 @@ impl OpenAPIAdapter {
                             continue;
                         };
                         let rendered = Self::value_to_string(&value, name)?;
+                        // URL parsing normalizes dot segments even when percent-encoded.
+                        // Reject these values (and empty segments) before substitution.
+                        if matches!(rendered.as_str(), "" | "." | "..") {
+                            return Err(AdapterError::InvalidArguments(format!(
+                                "Path parameter '{name}' must not be empty or a dot segment"
+                            ))
+                            .into());
+                        }
                         resolved_path = resolved_path.replace(
                             &format!("{{{}}}", name),
                             &Self::encode_path_param_value(&rendered),
@@ -3235,6 +3243,28 @@ mod tests {
         .unwrap();
 
         assert_eq!(prepared.url, "https://example.com/pets/cats%2Fdogs%3Fx%23y");
+    }
+
+    #[test]
+    fn prepare_request_rejects_empty_and_dot_segment_path_parameters() {
+        let operation = json!({"parameters": [{"name": "pet_id", "in": "path"}]});
+        for value in [json!(""), json!("."), json!(".."), Value::Null] {
+            let args = HashMap::from([("pet_id".to_string(), value)]);
+            let err = OpenAPIAdapter::prepare_request(
+                "get",
+                "https://example.com",
+                "/pets/{pet_id}/profile",
+                &json!({}),
+                &operation,
+                &json!({}),
+                &args,
+            )
+            .unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<AdapterError>(),
+                Some(AdapterError::InvalidArguments(message)) if message.contains("pet_id")
+            ));
+        }
     }
 
     #[test]

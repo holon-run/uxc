@@ -184,6 +184,79 @@ async fn openapi_discover_list_describe_and_invoke_with_memory_cache_and_managed
     invoke_mock.assert_async().await;
 }
 
+#[cfg(feature = "openapi")]
+#[tokio::test]
+async fn openapi_path_parameters_stay_in_their_template_segment() {
+    let mut server = mockito::Server::new_async().await;
+    let _schema = server
+        .mock("GET", "/openapi.json")
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"{
+              "openapi": "3.0.3",
+              "info": {"title": "Files API", "version": "1.0.0"},
+              "paths": {
+                "/files/{file_id}/metadata": {
+                  "post": {
+                    "parameters": [
+                      {"name": "file_id", "in": "path", "required": true, "schema": {"type": "string"}}
+                    ],
+                    "responses": {"200": {"description": "ok"}}
+                  }
+                }
+              }
+            }"#,
+        )
+        .create_async()
+        .await;
+
+    let valid_paths = [
+        ("reports/annual", "/files/reports%2Fannual/metadata"),
+        ("v1.2.3", "/files/v1.2.3/metadata"),
+        ("alice.smith", "/files/alice.smith/metadata"),
+        ("file.json", "/files/file.json/metadata"),
+    ];
+    // Catch every business request, so the count also rules out requests for invalid values.
+    let invoke = server
+        .mock("POST", mockito::Matcher::Any)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(|request| {
+            json!({"path": request.path_and_query()})
+                .to_string()
+                .into_bytes()
+        })
+        .expect(valid_paths.len())
+        .create_async()
+        .await;
+
+    let client = UxcClient::new(
+        UxcClientOptions::new(ClientProtocol::OpenApi, server.url())
+            .with_schema_url(format!("{}/openapi.json", server.url())),
+    )
+    .expect("client constructs");
+    let operation = "post:/files/{file_id}/metadata";
+
+    for file_id in ["", ".", ".."] {
+        let err = client
+            .invoke(operation, json!({"file_id": file_id}))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ClientError::InvalidArguments(ref message) if message.contains("file_id")
+        ));
+    }
+
+    for (file_id, path) in valid_paths {
+        let outcome = client
+            .invoke(operation, json!({"file_id": file_id}))
+            .await
+            .expect("invoke succeeds");
+        assert_eq!(outcome.data["path"], path);
+    }
+    invoke.assert_async().await;
+}
+
 #[cfg(feature = "graphql")]
 #[tokio::test]
 async fn graphql_discover_list_and_invoke_query() {
