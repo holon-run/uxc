@@ -450,14 +450,14 @@ impl McpHttpTransport {
             return Ok(());
         };
         self.maybe_refresh_auth_token().await?;
-        let resolved = self.request_auth("DELETE").await?;
-        let req = self
-            .client
-            .delete(&resolved.url)
-            .header("Mcp-Session-Id", session)
-            .header("MCP-Protocol-Version", &self.protocol_context.version);
-        let status = Self::apply_resolved_request_auth(req, &resolved)
-            .send()
+        let status = self
+            .send_with_managed_auth_retry("DELETE", |url| {
+                Ok(self
+                    .client
+                    .delete(url)
+                    .header("Mcp-Session-Id", &session)
+                    .header("MCP-Protocol-Version", &self.protocol_context.version))
+            })
             .await?
             .status();
         if status.is_success() || matches!(status.as_u16(), 404 | 405) {
@@ -641,32 +641,31 @@ impl McpHttpTransport {
         } else {
             None
         };
-        let resolved = self.request_auth("POST").await?;
-
-        let mut req = self
-            .client
-            .post(&resolved.url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream");
-        if let Some(session_id) = session_id {
-            req = req.header("mcp-session-id", session_id);
-        }
-        if self.protocol_context.era == McpProtocolEra::Modern {
-            req = req
-                .header("MCP-Protocol-Version", &self.protocol_context.version)
-                .header("Mcp-Method", &request.method);
-            if let Some(name) = Self::request_name(request)? {
-                req = req.header("Mcp-Name", Self::encode_header_value(name)?);
+        self.send_with_managed_auth_retry("POST", |url| {
+            let mut req = self
+                .client
+                .post(url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream");
+            if let Some(session_id) = &session_id {
+                req = req.header("mcp-session-id", session_id);
             }
-            for (name, value) in custom_headers {
-                req = req.header(name, value);
+            if self.protocol_context.era == McpProtocolEra::Modern {
+                req = req
+                    .header("MCP-Protocol-Version", &self.protocol_context.version)
+                    .header("Mcp-Method", &request.method);
+                if let Some(name) = Self::request_name(request)? {
+                    req = req.header("Mcp-Name", Self::encode_header_value(name)?);
+                }
+                for (name, value) in custom_headers {
+                    req = req.header(name, value);
+                }
+            } else if self.embedded && request.method != "initialize" {
+                req = req.header("MCP-Protocol-Version", &self.protocol_context.version);
             }
-        } else if self.embedded && request.method != "initialize" {
-            req = req.header("MCP-Protocol-Version", &self.protocol_context.version);
-        }
-        req = Self::apply_resolved_request_auth(req, &resolved);
-
-        req.json(request).send().await.map_err(Into::into)
+            Ok(req.json(request))
+        })
+        .await
     }
 
     fn request_name(request: &JsonRpcRequest) -> Result<Option<&str>> {
@@ -802,29 +801,79 @@ impl McpHttpTransport {
         }
     }
 
-    async fn request_auth(&self, method: &str) -> Result<crate::profile::ResolvedRequestAuth> {
+    async fn request_auth(
+        &self,
+        method: &str,
+    ) -> Result<(
+        crate::profile::ResolvedRequestAuth,
+        Option<ManagedCredentials>,
+    )> {
         let profile = self.auth_profile.lock().await.clone();
-        let profile = match (profile, &self.managed_credentials) {
-            (None, Some(configured)) => {
-                let current;
-                let credentials = if let Some(provider) = configured.provider() {
-                    current = provider
+        let (profile, snapshot) = match (profile, &self.managed_credentials) {
+            (None, Some(configured)) => match configured.provider() {
+                Some(provider) => {
+                    let current = provider
                         .credentials()
                         .await
                         .map_err(|err| self.auth_error(err.into()))?;
-                    &current
-                } else {
-                    configured
-                };
-                if !managed_credentials_are_usable(credentials) {
-                    return Err(TransportFailure::Authentication.into());
+                    if !managed_credentials_are_usable(&current) {
+                        return Err(TransportFailure::Authentication.into());
+                    }
+                    (Some(profile_from_managed(&current)), Some(current))
                 }
-                Some(profile_from_managed(credentials))
-            }
-            (profile, _) => profile,
+                None => {
+                    if !managed_credentials_are_usable(configured) {
+                        return Err(TransportFailure::Authentication.into());
+                    }
+                    (Some(profile_from_managed(configured)), None)
+                }
+            },
+            (profile, _) => (profile, None),
         };
-        Self::resolve_request_auth(method, &self.server_url, profile.as_ref())
-            .map_err(|err| self.auth_error(err))
+        let resolved = Self::resolve_request_auth(method, &self.server_url, profile.as_ref())
+            .map_err(|err| self.auth_error(err))?;
+        Ok((resolved, snapshot))
+    }
+
+    async fn send_with_managed_auth_retry(
+        &self,
+        method: &str,
+        build: impl Fn(&str) -> Result<reqwest::RequestBuilder>,
+    ) -> Result<reqwest::Response> {
+        let (resolved, snapshot) = self.request_auth(method).await?;
+        let response = Self::apply_resolved_request_auth(build(&resolved.url)?, &resolved)
+            .send()
+            .await?;
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(response);
+        }
+        let (Some(rejected), Some(provider)) = (
+            snapshot,
+            self.managed_credentials
+                .as_ref()
+                .and_then(ManagedCredentials::provider),
+        ) else {
+            return Ok(response);
+        };
+        let Ok(Some(refreshed)) = provider.refresh_after_unauthorized(&rejected).await else {
+            return Ok(response);
+        };
+        if !managed_credentials_are_usable(&refreshed) {
+            return Ok(response);
+        }
+        let profile = profile_from_managed(&refreshed);
+        let Ok(next) = Self::resolve_request_auth(method, &self.server_url, Some(&profile)) else {
+            return Ok(response);
+        };
+        if !next.has_replacement_headers(&resolved) {
+            return Ok(response);
+        }
+        // Use the hook's snapshot for this single retry; do not re-read the
+        // provider or re-enter the retry path.
+        Self::apply_resolved_request_auth(build(&next.url)?, &next)
+            .send()
+            .await
+            .map_err(Into::into)
     }
 
     fn resolve_request_auth(
@@ -1801,22 +1850,22 @@ impl McpHttpTransport {
         notification: &JsonRpcNotification,
     ) -> Result<reqwest::Response> {
         let session_id = self.session_id.lock().await.clone();
-        let resolved = self.request_auth("POST").await?;
+        self.send_with_managed_auth_retry("POST", |url| {
+            let mut req = self
+                .client
+                .post(url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream");
+            if let Some(session_id) = &session_id {
+                req = req.header("mcp-session-id", session_id);
+            }
 
-        let mut req = self
-            .client
-            .post(&resolved.url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream");
-        if let Some(session_id) = session_id {
-            req = req.header("mcp-session-id", session_id);
-        }
-        req = Self::apply_resolved_request_auth(req, &resolved);
-
-        if self.embedded {
-            req = req.header("MCP-Protocol-Version", &self.protocol_context.version);
-        }
-        req.json(notification).send().await.map_err(Into::into)
+            if self.embedded {
+                req = req.header("MCP-Protocol-Version", &self.protocol_context.version);
+            }
+            Ok(req.json(notification))
+        })
+        .await
     }
 
     /// List available tools
@@ -2526,18 +2575,17 @@ impl McpHttpTransport {
 
     async fn send_get_event_stream_request(&self) -> Result<reqwest::Response> {
         let session_id = self.session_id.lock().await.clone();
-        let resolved = self.request_auth("GET").await?;
-
-        let mut req = self
-            .event_stream_client
-            .get(&resolved.url)
-            .header("Accept", "text/event-stream");
-        if let Some(session_id) = session_id {
-            req = req.header("mcp-session-id", session_id);
-        }
-        req = Self::apply_resolved_request_auth(req, &resolved);
-
-        req.send().await.map_err(Into::into)
+        self.send_with_managed_auth_retry("GET", |url| {
+            let mut req = self
+                .event_stream_client
+                .get(url)
+                .header("Accept", "text/event-stream");
+            if let Some(session_id) = &session_id {
+                req = req.header("mcp-session-id", session_id);
+            }
+            Ok(req)
+        })
+        .await
     }
 }
 

@@ -326,7 +326,8 @@ enum Session {
     Http(Box<McpHttpTransport>),
 }
 
-/// A negotiated MCP session. No requests are retried or replayed.
+/// A negotiated MCP session. With a managed credential provider, an HTTP
+/// 401 can trigger one replay with replacement credentials.
 ///
 /// Reconnect explicitly after timeout, disconnect, or cancellation of a request
 /// future; its server-side outcome may be unknown. Close the old client first
