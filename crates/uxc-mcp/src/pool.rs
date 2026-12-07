@@ -359,8 +359,9 @@ impl McpSessionPool {
     /// Invoke one tool through a pooled session.
     ///
     /// If a previously cached session died while idle (detected *before* sending
-    /// any RPC), it is evicted and reconnected once transparently. Requests that
-    /// were already transmitted are never retried or replayed.
+    /// any RPC), it is evicted and reconnected once transparently. The pool
+    /// does not replay transmitted requests; managed HTTP auth can replay
+    /// once on a 401 within the same [`McpClient`] request.
     pub async fn call_tool(
         &self,
         session_key: &str,

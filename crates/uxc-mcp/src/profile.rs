@@ -1830,6 +1830,31 @@ pub struct ResolvedRequestAuth {
     pub headers: Vec<(String, String)>,
 }
 
+impl ResolvedRequestAuth {
+    /// Whether this snapshot contains valid, non-empty HTTP auth headers
+    /// different from the ones used for the rejected request.
+    #[doc(hidden)]
+    pub fn has_replacement_headers(&self, rejected: &Self) -> bool {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+        fn header_map(auth: &ResolvedRequestAuth) -> Option<HeaderMap> {
+            let mut headers = HeaderMap::new();
+            for (name, value) in &auth.headers {
+                headers.append(
+                    HeaderName::from_bytes(name.as_bytes()).ok()?,
+                    HeaderValue::from_str(value).ok()?,
+                );
+            }
+            Some(headers)
+        }
+
+        match (header_map(self), header_map(rejected)) {
+            (Some(new), Some(old)) => !new.is_empty() && new != old,
+            _ => false,
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub fn resolved_profile_auth_headers(profile: &Profile) -> Result<Vec<(String, String)>> {
     let mut headers = match profile.auth_type {

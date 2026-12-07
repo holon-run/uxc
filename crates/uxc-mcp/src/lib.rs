@@ -108,11 +108,32 @@ impl fmt::Debug for ManagedCredentials {
 #[async_trait]
 pub trait CredentialProvider: Send + Sync {
     /// Return the current credentials before an authenticated HTTP send.
-    /// The host may renew and persist them here; the client does not replay
-    /// a failed MCP request. Returned values replace the entire snapshot.
+    /// The host may renew and persist them here. Returned values replace the
+    /// entire snapshot.
     async fn credentials(&self) -> Result<ManagedCredentials, CredentialError>;
 
-    /// Observe refreshed credentials and persist them in host-owned storage.
+    /// Return replacement credentials after an explicit HTTP 401.
+    ///
+    /// `rejected` is the snapshot used for that send. A host may force an
+    /// OAuth refresh, or return a newer snapshot already refreshed by another
+    /// caller. The host owns coordination and persistence. By default this
+    /// only re-reads current credentials; it does not force a refresh.
+    ///
+    /// Return `Ok(None)` to opt out. On `None`, error, or no usable change to
+    /// request authentication, the caller keeps the original 401. Otherwise
+    /// it may replay once with the returned snapshot, without asking for
+    /// credentials again. This hook is not called for 403 or transport errors.
+    async fn refresh_after_unauthorized(
+        &self,
+        _rejected: &ManagedCredentials,
+    ) -> Result<Option<ManagedCredentials>, CredentialError> {
+        self.credentials().await.map(Some)
+    }
+
+    /// Observe client-refreshed credentials and persist them in host-owned
+    /// storage. `uxc-client` also calls this as a best-effort notification
+    /// before an authenticated replay, so implementations may see a snapshot
+    /// already persisted by [`Self::refresh_after_unauthorized`].
     async fn on_refresh(&self, credentials: &ManagedCredentials) -> Result<(), CredentialError>;
 }
 

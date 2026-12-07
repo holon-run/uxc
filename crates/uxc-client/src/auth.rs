@@ -2,7 +2,7 @@
 //! adapters.
 //!
 //! Supports both embedder-first [`ManagedCredentials`] (backed by a host
-//! [`CredentialProvider`]) and UXC CLI [`Profile`] + [`HttpAuthHandle`]. Never
+//! [`uxc_mcp::CredentialProvider`]) and UXC CLI [`Profile`] + [`HttpAuthHandle`]. Never
 //! touches `~/.uxc/` or any disk credential store on its own.
 
 use anyhow::Result;
@@ -91,13 +91,6 @@ pub(crate) fn resolve_managed_request_auth(
         url: url.to_string(),
         headers,
     }
-}
-
-fn managed_credentials_differ(a: &ManagedCredentials, b: &ManagedCredentials) -> bool {
-    a.token != b.token
-        || a.username != b.username
-        || a.password != b.password
-        || a.headers != b.headers
 }
 
 fn extract_managed_secrets(creds: &ManagedCredentials, out: &mut Vec<String>) {
@@ -205,7 +198,7 @@ impl AdapterAuthState {
                 let fresh = provider
                     .credentials()
                     .await
-                    .map_err(|err| anyhow::Error::new(CredentialError::Message(err.to_string())))?;
+                    .map_err(|_| CredentialError::from("host could not supply credentials"))?;
                 self.record_managed_secrets(&fresh);
                 return Ok(ActiveAuthSnapshot::Managed(fresh));
             }
@@ -255,13 +248,26 @@ impl AdapterAuthState {
                         .as_ref()
                         .and_then(ManagedCredentials::provider)
                     {
-                        let _refresh_guard = self.refresh_lock.lock().await;
-                        let refreshed = provider.credentials().await.map_err(|err| {
-                            anyhow::Error::new(CredentialError::Message(err.to_string()))
-                        })?;
-                        self.record_managed_secrets(&refreshed);
-                        if managed_credentials_differ(prev, &refreshed) {
-                            let _ = provider.on_refresh(&refreshed).await;
+                        let next = {
+                            let _refresh_guard = self.refresh_lock.lock().await;
+                            match provider.refresh_after_unauthorized(prev).await {
+                                Ok(Some(refreshed)) => {
+                                    self.record_managed_secrets(&refreshed);
+                                    let old = resolve_managed_request_auth(endpoint_hint, prev);
+                                    let new =
+                                        resolve_managed_request_auth(endpoint_hint, &refreshed);
+                                    if new.has_replacement_headers(&old) {
+                                        // Preserve the existing observer callback.
+                                        let _ = provider.on_refresh(&refreshed).await;
+                                        Some(refreshed)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Ok(None) | Err(_) => None,
+                            }
+                        };
+                        if let Some(refreshed) = next {
                             let next = ActiveAuthSnapshot::Managed(refreshed);
                             response = build_request(&next)?.send().await?;
                         }
@@ -290,5 +296,110 @@ impl AdapterAuthState {
             req = req.header(name, value);
         }
         req
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use uxc_mcp::CredentialProvider;
+
+    struct Provider {
+        replacement: Result<Option<ManagedCredentials>, &'static str>,
+        reads: AtomicUsize,
+        refreshes: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl CredentialProvider for Provider {
+        async fn credentials(&self) -> Result<ManagedCredentials, CredentialError> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            Ok(ManagedCredentials::bearer("rejected"))
+        }
+
+        async fn refresh_after_unauthorized(
+            &self,
+            rejected: &ManagedCredentials,
+        ) -> Result<Option<ManagedCredentials>, CredentialError> {
+            self.refreshes.fetch_add(1, Ordering::Relaxed);
+            assert!(rejected.token.as_deref() == Some("rejected"));
+            self.replacement.clone().map_err(CredentialError::from)
+        }
+
+        async fn on_refresh(&self, _: &ManagedCredentials) -> Result<(), CredentialError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_401_refresh_replays_once_only_with_changed_auth() {
+        let changed = || Ok(Some(ManagedCredentials::bearer("replacement")));
+        let mut unchanged = ManagedCredentials::bearer("rejected");
+        unchanged.password = Some("unused".to_owned());
+        for (first_status, replacement, retry_status) in [
+            (401, changed(), Some(200)),
+            (401, changed(), Some(401)),
+            (401, Ok(None), None),
+            (401, Err("private provider diagnostic"), None),
+            (401, Ok(Some(unchanged)), None),
+            (401, Ok(Some(ManagedCredentials::default())), None),
+            (
+                401,
+                Ok(Some(ManagedCredentials::bearer("bad\nvalue"))),
+                None,
+            ),
+            (403, changed(), None),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let first = server
+                .mock("POST", "/")
+                .match_header("authorization", "Bearer rejected")
+                .match_body("fixed request")
+                .with_status(first_status)
+                .expect(1)
+                .create_async()
+                .await;
+            let retry = server
+                .mock("POST", "/")
+                .match_header("authorization", "Bearer replacement")
+                .match_body("fixed request")
+                .with_status(retry_status.unwrap_or(200))
+                .expect(usize::from(retry_status.is_some()))
+                .create_async()
+                .await;
+            let provider = Arc::new(Provider {
+                replacement,
+                reads: AtomicUsize::new(0),
+                refreshes: AtomicUsize::new(0),
+            });
+            let mut auth = AdapterAuthState::new();
+            auth.set_managed_credentials(
+                ManagedCredentials::default().with_shared_provider(provider.clone()),
+            );
+            let url = server.url();
+            let client = reqwest::Client::new();
+            let response = auth
+                .send_with_auth_retry(&client, &url, |snapshot| {
+                    let resolved = snapshot.resolve_request_auth("POST", &url, true)?;
+                    Ok(AdapterAuthState::apply_resolved_headers(
+                        client.post(&resolved.url).body("fixed request"),
+                        &resolved,
+                    ))
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status().as_u16(),
+                retry_status.unwrap_or(first_status) as u16
+            );
+            assert_eq!(provider.reads.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                provider.refreshes.load(Ordering::Relaxed),
+                usize::from(first_status == 401)
+            );
+            first.assert_async().await;
+            retry.assert_async().await;
+        }
     }
 }

@@ -55,8 +55,14 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path examples/embedded-mcp/C
   this path does not read or write `~/.uxc/`. With an attached
   `uxc_mcp::CredentialProvider`, `credentials()` supplies the entire current
   snapshot before every HTTP send. The host can renew and persist credentials
-  there. Provider failures produce a redacted `McpError::Authentication`;
-  there is no fallback to static credentials or automatic replay after a 401.
+  there. After an explicit HTTP 401, `refresh_after_unauthorized` receives the
+  rejected snapshot. Its default implementation re-reads current credentials;
+  override it to force OAuth refresh or return `Ok(None)` to opt out. The
+  client replays the request at most once, using the returned snapshot only
+  if it changes the HTTP authentication. Refresh and persistence remain
+  host-owned. A 403 does not trigger a retry. Authentication failures
+  produce a redacted `McpError::Authentication`, without fallback to static
+  credentials.
 - For a host-managed profile, use `uxc_mcp::McpHttpAuth::Profile { profile, handle }`
   with an already resolved `Profile` (boxed) and an `HttpAuthHandle`. The
   injected handle controls pre-request refresh and persistence; `uxc-mcp`
@@ -75,7 +81,8 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path examples/embedded-mcp/C
   request, explicitly close and reconnect; there is no automatic replay.
 - Await `close` even if a request failed. Stdio closes stdin, then terminates and
   reaps the direct child if needed; descendant processes are not managed.
-  Stateful HTTP attempts one authenticated DELETE. A 404 (already gone) or 405
+  Stateful HTTP sends an authenticated DELETE, subject to the 401 rule above.
+  A 404 (already gone) or 405
   (termination not supported) is accepted. Local resources are released even
   on close failure; a failed handshake or a dropped/expired close future does
   not guarantee remote termination. `Drop` alone is best effort.
