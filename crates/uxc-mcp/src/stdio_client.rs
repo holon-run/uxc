@@ -1,7 +1,7 @@
 //! MCP stdio client implementation
 
 use super::transport::{
-    DefaultStdioProcessExecutor, LiteralStdioProcessExecutor, McpStdioTransport,
+    DefaultStdioProcessExecutor, LiteralStdioProcessExecutor, McpStdioTransport, StderrDiagnostics,
     StdioLongLivedRequest, StdioProcessExecutor, StdioSpawnOptions,
 };
 use super::types::*;
@@ -83,12 +83,13 @@ impl McpStdioClient {
         options: StdioSpawnOptions,
         timeout: Duration,
     ) -> Result<Self> {
-        Self::connect_with_executor(
+        Self::connect_with_stderr_diagnostics(
             program,
             args,
             options,
             Arc::new(LiteralStdioProcessExecutor),
             timeout,
+            StderrDiagnostics::MetadataOnly,
         )
         .await
     }
@@ -101,6 +102,25 @@ impl McpStdioClient {
         executor: Arc<dyn StdioProcessExecutor>,
         timeout: Duration,
     ) -> Result<Self> {
+        Self::connect_with_stderr_diagnostics(
+            command,
+            args,
+            options,
+            executor,
+            timeout,
+            StderrDiagnostics::Legacy,
+        )
+        .await
+    }
+
+    async fn connect_with_stderr_diagnostics(
+        command: &str,
+        args: &[String],
+        options: StdioSpawnOptions,
+        executor: Arc<dyn StdioProcessExecutor>,
+        timeout: Duration,
+        stderr_diagnostics: StderrDiagnostics,
+    ) -> Result<Self> {
         let client_info = ClientInfo {
             name: env!("CARGO_PKG_NAME").to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -110,11 +130,12 @@ impl McpStdioClient {
             icons: None,
         };
 
-        let mut transport = McpStdioTransport::connect_with_executor(
+        let mut transport = McpStdioTransport::connect_with_stderr_diagnostics(
             command,
             args,
             options.clone(),
             executor.clone(),
+            stderr_diagnostics,
         )
         .await?;
         let modern_context = McpProtocolContext {
@@ -199,8 +220,14 @@ impl McpStdioClient {
 
         // Never reuse a failed probe process: a late response could otherwise
         // be mistaken for the legacy initialize response.
-        let mut transport =
-            McpStdioTransport::connect_with_executor(command, args, options, executor).await?;
+        let mut transport = McpStdioTransport::connect_with_stderr_diagnostics(
+            command,
+            args,
+            options,
+            executor,
+            stderr_diagnostics,
+        )
+        .await?;
         let init_result = transport
             .initialize_with_timeout(client_info.clone(), timeout)
             .await?;
