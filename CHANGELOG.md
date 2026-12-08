@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Rust API:** `PollEventsResult::cursor` is now `Option<String>`. Missing and
+  null checkpoints are `None`; strings (including `""`) are preserved in
+  `Some`. Use the returned option directly where callers previously wrapped
+  the cursor in `Some`.
+
 ## [0.23.1] - 2026-11-23
 
 This is the first published release in the 0.23 series. The 0.23.0 tag was retained, but its release workflow did not publish artifacts or packages.

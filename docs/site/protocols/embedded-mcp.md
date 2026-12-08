@@ -96,8 +96,17 @@ returned checkpoint `cursor`, and scheduling hints; it does not poll again.
 An absent capability returns `McpError::UnsupportedCapability` without sending
 an Events RPC.
 
+**Rust migration:** `PollEventsResult::cursor` is now `Option<String>` in
+both `uxc_mcp::mcp` and `uxc::mcp`. A missing or JSON `null` cursor is `None`;
+any string, including `""`, is `Some(cursor)` unchanged. If you previously
+wrapped the returned `String` in `Some`, use the returned option directly
+instead. Use `result.cursor.as_deref()` when matching a borrowed `Option<&str>`.
+A different JSON type produces `McpError::PollCursorType`; the error includes
+only the field and the expected and actual types, with no response data or
+JSON-RPC error code.
+
 For example, Holon can load a stored checkpoint, pass it via `PollEventsParams`,
-and persist the returned `cursor` only after recording the events durably and
+and apply the returned `cursor` only after recording the events durably and
 applying its own deduplication and gap policy. The page cursor and poll checkpoint
 are separate opaque values. `has_more` and `next_poll_ms` are hints for Holon's
 scheduler, not instructions to UXC. The client does not store cursors,
