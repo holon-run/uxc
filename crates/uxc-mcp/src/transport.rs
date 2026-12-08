@@ -306,6 +306,7 @@ struct OutboundMessage {
 pub struct StdioLongLivedRequest {
     request_id: RequestId,
     response_rx: tokio::sync::oneshot::Receiver<JsonRpcResponse>,
+    stderr_diagnostics: StderrDiagnostics,
 }
 
 impl StdioLongLivedRequest {
@@ -590,6 +591,7 @@ impl McpStdioTransport {
         let StdioLongLivedRequest {
             request_id: id,
             mut response_rx,
+            stderr_diagnostics,
         } = self.start_long_lived_request(method, params).await?;
 
         // Wait for the response with timeout so a stuck MCP server/tool call
@@ -643,7 +645,7 @@ impl McpStdioTransport {
             }
         };
 
-        Self::response_result(response)
+        Self::response_result(response, stderr_diagnostics)
     }
 
     pub async fn start_long_lived_request(
@@ -689,6 +691,7 @@ impl McpStdioTransport {
         Ok(StdioLongLivedRequest {
             request_id: id,
             response_rx,
+            stderr_diagnostics: self.stderr_diagnostics,
         })
     }
 
@@ -696,7 +699,7 @@ impl McpStdioTransport {
         request: &mut StdioLongLivedRequest,
     ) -> Result<Option<JsonValue>> {
         match request.response_rx.try_recv() {
-            Ok(response) => Self::response_result(response).map(Some),
+            Ok(response) => Self::response_result(response, request.stderr_diagnostics).map(Some),
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => Ok(None),
             Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
                 Err(anyhow!("Response channel closed"))
@@ -722,8 +725,23 @@ impl McpStdioTransport {
         self.response_channels.lock().await.remove(request_id);
     }
 
-    fn response_result(response: JsonRpcResponse) -> Result<JsonValue> {
+    fn response_result(
+        response: JsonRpcResponse,
+        stderr_diagnostics: StderrDiagnostics,
+    ) -> Result<JsonValue> {
+        let embedded = matches!(stderr_diagnostics, StderrDiagnostics::MetadataOnly);
+        if embedded && response.jsonrpc != "2.0" {
+            return Err(anyhow!("Invalid MCP JSON-RPC response envelope"));
+        }
         if let Some(error) = response.error {
+            if embedded {
+                return Err(crate::error::McpRemoteFailure::rpc(
+                    error.code,
+                    error.data.as_ref(),
+                    None,
+                )
+                .into());
+            }
             return Err(structured_error_from_jsonrpc_error(
                 error.code,
                 &error.message,
