@@ -260,6 +260,15 @@ async fn reply(
                 .unwrap();
         }
         "events/list" => json!({"events": [], "nextCursor": "page+/="}),
+        "events/poll" if rpc["params"]["arguments"]["fixturePage"] == "missing" => {
+            json!({"events": []})
+        }
+        "events/poll" if rpc["params"]["arguments"]["fixturePage"] == "null" => {
+            json!({"events": [], "cursor": null})
+        }
+        "events/poll" if rpc["params"]["arguments"]["fixturePage"] == "invalid" => {
+            json!({"events": [], "cursor": {"secret": SECRET}})
+        }
         "events/poll" if rpc["params"]["cursor"] == "opaque+/=" => json!({
             "events": [{
                 "eventId": "reading-1", "name": "reading", "data": {"value": 4},
@@ -387,7 +396,7 @@ async fn stateless_events_use_opaque_cursors_and_poll_once() {
     poll.cursor = Some("opaque+/=".into());
     let result = client.poll_events_once(poll).await.unwrap();
     assert_eq!(result.events[0].data, json!({"value": 4}));
-    assert_eq!(result.cursor, "next+/=");
+    assert_eq!(result.cursor.as_deref(), Some("next+/="));
     assert!(result.has_more);
     assert_eq!(result.next_poll_ms, Some(123));
     let err = client
@@ -615,6 +624,35 @@ async fn call_tool_executes_and_returns_redacted_result() {
     assert!(second.structured_content.is_none());
     client.close().await.unwrap();
     assert!(fixture.methods().contains(&"tools/call".to_string()));
+}
+
+#[tokio::test]
+async fn poll_events_accepts_absent_checkpoints_and_redacts_invalid_cursor() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        events: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    for page in ["missing", "null", "invalid"] {
+        let mut poll = PollEventsParams::new("reading");
+        poll.arguments.insert("fixturePage".into(), json!(page));
+        let result = client.poll_events_once(poll).await;
+        if page == "invalid" {
+            let err = result.unwrap_err();
+            assert_eq!(err, McpError::PollCursorType { actual: "object" });
+            assert_eq!(
+                err.to_string(),
+                "events/poll.cursor: expected string or null, got object"
+            );
+            verify_redacted(&err);
+        } else {
+            let result = result.unwrap();
+            assert!(result.events.is_empty());
+            assert_eq!(result.cursor, None);
+        }
+    }
+    client.close().await.unwrap();
 }
 
 #[tokio::test]

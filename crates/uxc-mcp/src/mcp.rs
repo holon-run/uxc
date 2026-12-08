@@ -143,6 +143,12 @@ pub enum McpError {
         /// Numeric JSON-RPC error code, if available.
         json_rpc_code: Option<i64>,
     },
+    /// The poll result's cursor has the wrong JSON type.
+    #[error("events/poll.cursor: expected string or null, got {actual}")]
+    PollCursorType {
+        /// JSON type name, without the offending value.
+        actual: &'static str,
+    },
     /// The server did not negotiate a required capability.
     #[error("MCP capability is not supported")]
     UnsupportedCapability,

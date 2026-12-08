@@ -149,7 +149,8 @@ impl McpClient {
         self.0.list_events_page(params).await
     }
 
-    /// Poll once for events.
+    /// Poll once for events. The returned cursor is `None` when the server
+    /// sends `null` or omits it; string checkpoints are returned unchanged.
     pub async fn poll_events_once(
         &mut self,
         params: PollEventsParams,
