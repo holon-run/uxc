@@ -13,7 +13,8 @@ pub use events::{
 pub use events_stream::{EventStreamHandle, EventStreamMessage, StreamEventsParams};
 
 use crate::auth_handle::HttpAuthHandle;
-use crate::error::{StructuredError, TransportFailure};
+pub use crate::error::McpRemoteFailure;
+use crate::error::TransportFailure;
 use crate::http_transport::{managed_credentials_are_usable, McpHttpTransport};
 use crate::profile::Profile;
 use crate::stdio_client::McpStdioClient;
@@ -143,6 +144,9 @@ pub enum McpError {
         /// Numeric JSON-RPC error code, if available.
         json_rpc_code: Option<i64>,
     },
+    /// An embedded response carried a category or an observed HTTP status.
+    #[error("{0}")]
+    Remote(McpRemoteFailure),
     /// The poll result's cursor has the wrong JSON type.
     #[error("events/poll.cursor: expected string or null, got {actual}")]
     PollCursorType {
@@ -155,6 +159,49 @@ pub enum McpError {
 }
 
 impl McpError {
+    /// Numeric code from the JSON-RPC response envelope, if available.
+    pub fn json_rpc_code(&self) -> Option<i64> {
+        match self {
+            Self::Protocol { json_rpc_code } => *json_rpc_code,
+            Self::Remote(failure) => failure.json_rpc_code,
+            _ => None,
+        }
+    }
+
+    /// Return a host-supplied category only if it matches the server's
+    /// validated `error.data.code`. An unknown category returns `None`.
+    ///
+    /// Categories are diagnostic hints, not authenticated assertions. Pass
+    /// only fixed identifiers (1–64 bytes of uppercase ASCII letters, digits
+    /// or underscores, starting with a letter) known to the host.
+    pub fn remote_category<'a>(&self, known: &[&'a str]) -> Option<&'a str> {
+        let Self::Remote(failure) = self else {
+            return None;
+        };
+        let category = failure.category.as_deref()?;
+        known.iter().copied().find(|&known| known == category)
+    }
+
+    /// HTTP status observed by the MCP transport, never a status supplied in
+    /// JSON-RPC `error.data` (which may describe a different service).
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::Remote(failure) => failure.http_status,
+            _ => None,
+        }
+    }
+
+    /// Whether this was a local credential failure or HTTP 401/403.
+    pub fn is_authentication(&self) -> bool {
+        matches!(self, Self::Authentication) || matches!(self.http_status(), Some(401 | 403))
+    }
+
+    /// Whether the connection or session is no longer usable.
+    pub fn is_disconnected(&self) -> bool {
+        matches!(self, Self::Disconnected)
+            || matches!(self, Self::Remote(failure) if failure.session_expired)
+    }
+
     fn protocol() -> Self {
         Self::Protocol {
             json_rpc_code: None,
@@ -162,6 +209,17 @@ impl McpError {
     }
 
     fn from_transport(err: anyhow::Error) -> Self {
+        let err = match err.downcast::<McpRemoteFailure>() {
+            Ok(failure) if failure.category.is_some() || failure.http_status.is_some() => {
+                return Self::Remote(failure);
+            }
+            Ok(failure) => {
+                return Self::Protocol {
+                    json_rpc_code: failure.json_rpc_code,
+                };
+            }
+            Err(err) => err,
+        };
         if err.is::<tokio::time::error::Elapsed>() {
             return Self::Timeout;
         }
@@ -172,10 +230,9 @@ impl McpError {
                 TransportFailure::StdioDisconnected(_) | TransportFailure::SessionExpired => {
                     Self::Disconnected
                 }
-                TransportFailure::HttpStatus(status) => match status.as_u16() {
-                    401 | 403 => Self::Authentication,
-                    _ => Self::protocol(),
-                },
+                TransportFailure::HttpStatus(status) => {
+                    Self::Remote(McpRemoteFailure::http(*status, false))
+                }
                 TransportFailure::Rpc(code) => Self::Protocol {
                     json_rpc_code: Some(*code),
                 },
@@ -188,14 +245,6 @@ impl McpError {
                 Self::Configuration
             } else {
                 Self::Disconnected
-            };
-        }
-        if let Some(err) = err.downcast_ref::<StructuredError>() {
-            return Self::Protocol {
-                json_rpc_code: err
-                    .details
-                    .as_ref()
-                    .and_then(|d| d["jsonrpc_code"].as_i64()),
             };
         }
         Self::protocol()
@@ -575,7 +624,9 @@ impl McpClient {
         let result = value
             .map_err(|_| McpError::Timeout)
             .and_then(|result| result.map_err(McpError::from_transport));
-        self.usable = !matches!(result, Err(McpError::Timeout | McpError::Disconnected));
+        self.usable = !result
+            .as_ref()
+            .is_err_and(|err| matches!(err, McpError::Timeout) || err.is_disconnected());
         result
     }
 }

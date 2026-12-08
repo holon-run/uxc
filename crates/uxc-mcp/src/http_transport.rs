@@ -6,7 +6,7 @@ use crate::auth_handle::{default_auth_handle, HttpAuthHandle};
 use crate::error::TransportFailure;
 use crate::error::{
     structured_error_from_anyhow, structured_error_from_jsonrpc_error, McpAuthError,
-    StructuredError, StructuredErrorPayload,
+    McpRemoteFailure, StructuredError, StructuredErrorPayload,
 };
 use crate::http_client::build_resilient_http_client;
 use crate::oauth::parse_resource_metadata_from_www_authenticate;
@@ -542,10 +542,10 @@ impl McpHttpTransport {
         let status = response.status();
         if self.embedded {
             if matches!(status.as_u16(), 401 | 403) {
-                return Err(TransportFailure::Authentication.into());
+                return Err(TransportFailure::HttpStatus(status).into());
             }
             if status == reqwest::StatusCode::NOT_FOUND && self.session_id.lock().await.is_some() {
-                return Err(TransportFailure::SessionExpired.into());
+                return Err(McpRemoteFailure::http(status, true).into());
             }
         }
         if self.protocol_context.era == McpProtocolEra::Legacy
@@ -572,17 +572,32 @@ impl McpHttpTransport {
             .map(|s| s.to_string());
         let body = Self::read_response_body(&mut response, content_type.as_deref()).await;
         if self.embedded {
-            let body = body?;
+            let body = match body {
+                Err(_) if !status.is_success() => {
+                    return Err(McpRemoteFailure::http(status, false).into());
+                }
+                other => other?,
+            };
             let parsed = Self::parse_jsonrpc_response(content_type.as_deref(), &body);
             if !status.is_success() && parsed.is_err() {
                 return Err(TransportFailure::HttpStatus(status).into());
             }
             let reply = parsed?;
             if reply.jsonrpc != "2.0" || reply.id != request.id {
+                if !status.is_success() {
+                    return Err(McpRemoteFailure::http(status, false).into());
+                }
                 bail!("Invalid MCP JSON-RPC response envelope");
             }
             if let Some(error) = reply.error {
-                return Err(TransportFailure::Rpc(error.code).into());
+                // Preserve initialize's existing fallback predicate without
+                // deriving any host metadata from adapter error details.
+                return Err(anyhow::Error::new(McpRemoteFailure::rpc(
+                    error.code,
+                    error.data.as_ref(),
+                    Some(status),
+                ))
+                .context(TransportFailure::Rpc(error.code)));
             }
             if !status.is_success() {
                 return Err(TransportFailure::HttpStatus(status).into());
@@ -2411,13 +2426,28 @@ impl McpHttpTransport {
         }
         let status = response.status();
         if self.embedded && matches!(status.as_u16(), 401 | 403) {
-            return Err(TransportFailure::Authentication.into());
+            return Err(TransportFailure::HttpStatus(status).into());
         }
         if !status.is_success() {
             let body = response
                 .text()
                 .await
                 .unwrap_or_else(|_| "Unable to read response body".to_string());
+            if self.embedded {
+                if let Ok(reply) = serde_json::from_str::<JsonRpcResponse>(&body) {
+                    if reply.jsonrpc == "2.0" && reply.id == id {
+                        if let Some(error) = reply.error {
+                            return Err(McpRemoteFailure::rpc(
+                                error.code,
+                                error.data.as_ref(),
+                                Some(status),
+                            )
+                            .into());
+                        }
+                    }
+                }
+                return Err(TransportFailure::HttpStatus(status).into());
+            }
             Self::map_http_error(status, &body, None)?;
             unreachable!("map_http_error should always return an error");
         }
@@ -2435,7 +2465,18 @@ impl McpHttpTransport {
                 .await
                 .unwrap_or_else(|_| "Unable to read response body".to_string());
             if let Ok(parsed) = serde_json::from_str::<JsonRpcResponse>(&body) {
+                if self.embedded && (parsed.jsonrpc != "2.0" || parsed.id != id) {
+                    bail!("Invalid MCP JSON-RPC response envelope");
+                }
                 if let Some(error) = parsed.error {
+                    if self.embedded {
+                        return Err(McpRemoteFailure::rpc(
+                            error.code,
+                            error.data.as_ref(),
+                            Some(status),
+                        )
+                        .into());
+                    }
                     return Err(structured_error_from_jsonrpc_error(
                         error.code,
                         &error.message,

@@ -89,15 +89,13 @@ async fn provider_supplies_current_credentials_without_fallback_or_replay() {
     assert!(client.list_tools().await.unwrap().is_empty());
 
     *host.0.lock().unwrap() = None;
-    assert!(matches!(
-        client.list_tools().await,
-        Err(McpError::Authentication)
-    ));
+    let error = client.list_tools().await.unwrap_err();
+    assert!(matches!(error, McpError::Authentication));
+    assert_eq!(error.http_status(), None);
     *host.0.lock().unwrap() = Some("rejected");
-    assert!(matches!(
-        client.list_tools().await,
-        Err(McpError::Authentication)
-    ));
+    let error = client.list_tools().await.unwrap_err();
+    assert!(error.is_authentication());
+    assert_eq!(error.http_status(), Some(401));
     client.close().await.unwrap();
 
     handshake.assert_async().await;
@@ -202,7 +200,13 @@ async fn provider_can_replace_rejected_credentials_for_one_mcp_replay() {
         if retry_status == Some(200) {
             assert!(result.unwrap().is_empty());
         } else {
-            assert!(matches!(result, Err(McpError::Authentication)));
+            let error = result.unwrap_err();
+            assert!(error.is_authentication());
+            assert_eq!(
+                error.http_status(),
+                Some(retry_status.unwrap_or(status) as u16)
+            );
+            assert_eq!(error.json_rpc_code(), None);
         }
         client.close().await.unwrap();
 
