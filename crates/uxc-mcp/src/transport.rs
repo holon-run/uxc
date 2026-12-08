@@ -24,6 +24,13 @@ const MAX_BUFFERED_STDERR_LINES: usize = 32;
 const MAX_BUFFERED_STDERR_LINE_BYTES: usize = 2048;
 const STDERR_DRAIN_GRACE_PERIOD_MS: u64 = 50;
 
+/// Keep embedded diagnostics metadata-only without changing the CLI's debug output.
+#[derive(Clone, Copy)]
+pub(crate) enum StderrDiagnostics {
+    Legacy,
+    MetadataOnly,
+}
+
 /// Trait for executing MCP stdio processes (abstracted for testing)
 #[async_trait]
 pub trait StdioProcessExecutor: Send + Sync {
@@ -260,6 +267,7 @@ pub struct McpStdioTransport {
     notifications: Arc<Mutex<VecDeque<JsonRpcNotification>>>,
     /// Recent child stderr lines for surfacing startup failures.
     stderr_lines: Arc<Mutex<VecDeque<String>>>,
+    stderr_diagnostics: StderrDiagnostics,
     /// Signals when the stderr reader has reached EOF.
     stderr_eof: Arc<Notify>,
     /// Tracks whether the stderr reader has fully drained.
@@ -271,12 +279,16 @@ pub struct McpStdioTransport {
 // Manual Debug implementation since we can't derive it for executor trait object
 impl std::fmt::Debug for McpStdioTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("McpStdioTransport")
+        let mut debug = f.debug_struct("McpStdioTransport");
+        debug
             .field("next_id", &self.next_id)
             .field("request_tx_open", &self.request_tx.is_some())
             .field("response_channels", &self.response_channels)
-            .field("notifications", &self.notifications)
-            .field("stderr_lines", &self.stderr_lines)
+            .field("notifications", &self.notifications);
+        if matches!(self.stderr_diagnostics, StderrDiagnostics::Legacy) {
+            debug.field("stderr_lines", &self.stderr_lines);
+        }
+        debug
             .field(
                 "stderr_drained",
                 &self.stderr_drained.load(Ordering::Relaxed),
@@ -333,6 +345,23 @@ impl McpStdioTransport {
         args: &[String],
         options: StdioSpawnOptions,
         executor: Arc<dyn StdioProcessExecutor>,
+    ) -> Result<Self> {
+        Self::connect_with_stderr_diagnostics(
+            command,
+            args,
+            options,
+            executor,
+            StderrDiagnostics::Legacy,
+        )
+        .await
+    }
+
+    pub(crate) async fn connect_with_stderr_diagnostics(
+        command: &str,
+        args: &[String],
+        options: StdioSpawnOptions,
+        executor: Arc<dyn StdioProcessExecutor>,
+        stderr_diagnostics: StderrDiagnostics,
     ) -> Result<Self> {
         let SpawnedProcess {
             child,
@@ -444,13 +473,29 @@ impl McpStdioTransport {
             let reader = BufReader::new(stderr);
             let mut lines = reader.lines();
 
-            while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!("MCP stdio child stderr: {}", line);
+            let mut lines_read = 0u64;
+            let reached_eof = loop {
+                let line = match lines.next_line().await {
+                    Ok(Some(line)) => line,
+                    Ok(None) => break true,
+                    Err(_) => break false,
+                };
+                lines_read += 1;
+                if matches!(stderr_diagnostics, StderrDiagnostics::Legacy) {
+                    tracing::debug!("MCP stdio child stderr: {}", line);
+                }
                 let mut buffer = stderr_lines_clone.lock().await;
                 if buffer.len() >= MAX_BUFFERED_STDERR_LINES {
                     buffer.pop_front();
                 }
                 buffer.push_back(truncate_for_stderr_buffer(line));
+            };
+            if matches!(stderr_diagnostics, StderrDiagnostics::MetadataOnly) {
+                tracing::debug!(
+                    lines_read,
+                    reached_eof,
+                    "MCP stdio child stderr drain finished"
+                );
             }
 
             stderr_drained_clone.store(true, Ordering::Release);
@@ -464,6 +509,7 @@ impl McpStdioTransport {
             response_channels,
             notifications,
             stderr_lines,
+            stderr_diagnostics,
             stderr_eof,
             stderr_drained,
             _executor: executor,
@@ -775,32 +821,30 @@ impl McpStdioTransport {
     }
 
     async fn child_exit_error(&self, method: &str, exit_code: Option<i32>) -> String {
-        let stderr = {
-            let lines = self.stderr_lines.lock().await;
-            lines
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join("\n")
-                .trim()
-                .to_string()
-        };
-
         let exit_detail = match exit_code {
             Some(code) => format!("exit code {}", code),
             None => "signal".to_string(),
         };
+        let summary = format!(
+            "MCP stdio child exited before response to {} ({})",
+            method, exit_detail
+        );
+        if matches!(self.stderr_diagnostics, StderrDiagnostics::MetadataOnly) {
+            return summary;
+        }
 
-        if stderr.is_empty() {
-            format!(
-                "MCP stdio child exited before response to {} ({})",
-                method, exit_detail
-            )
+        let stderr = self
+            .stderr_lines
+            .lock()
+            .await
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if stderr.trim().is_empty() {
+            summary
         } else {
-            format!(
-                "MCP stdio child exited before response to {} ({}). stderr: {}",
-                method, exit_detail, stderr
-            )
+            format!("{}. stderr: {}", summary, stderr.trim())
         }
     }
 
