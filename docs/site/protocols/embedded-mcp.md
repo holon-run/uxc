@@ -60,9 +60,9 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path examples/embedded-mcp/C
   override it to force OAuth refresh or return `Ok(None)` to opt out. The
   client replays the request at most once, using the returned snapshot only
   if it changes the HTTP authentication. Refresh and persistence remain
-  host-owned. A 403 does not trigger a retry. Authentication failures
-  produce a redacted `McpError::Authentication`, without fallback to static
-  credentials.
+  host-owned. A 403 does not trigger a retry. Use `McpError::is_authentication()`
+  for both local credential failures and remote HTTP 401/403. Neither falls
+  back to static credentials.
 - For a host-managed profile, use `uxc_mcp::McpHttpAuth::Profile { profile, handle }`
   with an already resolved `Profile` (boxed) and an `HttpAuthHandle`. The
   injected handle controls pre-request refresh and persistence; `uxc-mcp`
@@ -75,10 +75,8 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path examples/embedded-mcp/C
 - The defaults are 30 seconds to connect, 30 seconds per request, and 5 seconds
   to close. Configure these independently with `McpTimeouts`. The request budget
   includes all automatic `tools/list` pages and any Events routing lookups.
-  Error variants are typed (`McpError`); they do not retain raw diagnostics,
-  credentials, URLs, or response bodies. Protocol errors can expose the numeric
-  JSON-RPC code. After timeout, disconnection, or cancellation of an in-flight
-  request, explicitly close and reconnect; there is no automatic replay.
+  After timeout, disconnection, or cancellation of an in-flight request,
+  explicitly close and reconnect; there is no automatic replay.
 - Await `close` even if a request failed. Stdio closes stdin, then terminates and
   reaps the direct child if needed; descendant processes are not managed.
   Stateful HTTP sends an authenticated DELETE, subject to the 401 rule above.
@@ -86,6 +84,27 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path examples/embedded-mcp/C
   (termination not supported) is accepted. Local resources are released even
   on close failure; a failed handshake or a dropped/expired close future does
   not guarantee remote termination. `Drop` alone is best effort.
+
+### Error classification
+
+`McpError` does not expose raw remote diagnostics, credentials, URLs, or
+response bodies. `McpError::Remote` carries classified response metadata in
+`McpRemoteFailure`; use the following accessors on `McpError` rather than
+matching the old variants to classify remote failures:
+
+| Metadata | Accessor | Source |
+| --- | --- | --- |
+| `json_rpc_code` | `json_rpc_code()` | Numeric `error.code` from the JSON-RPC response envelope; `None` if there was no JSON-RPC error. |
+| `category` | `remote_category(&[...])` | Validated `error.data.code`. It returns only a matching identifier from the host's fixed allowlist, otherwise `None`. The category is a diagnostic hint, not an authenticated assertion. |
+| `http_status` | `http_status()` | Status observed by the HTTP transport and captured on the failure, never a status supplied in `error.data`. A JSON-RPC error can have HTTP 200; stdio has no HTTP status. |
+| `session_expired` | `is_disconnected()` | The transport marks a 404 for an established HTTP session as expired. The same predicate also covers an already disconnected client. |
+
+| Failure | Classification |
+| --- | --- |
+| Rejected credentials (HTTP 401/403) | `Remote`; `is_authentication()` is true and `http_status()` reports the rejection. A local credential failure remains `Authentication` without an HTTP status. |
+| Expired HTTP session | `Remote`; `is_disconnected()` is true and `http_status()` reports 404. Subsequent calls on the unusable client return `Disconnected` without remote metadata. |
+| JSON-RPC error response | `Remote` if it carries a valid category or captured HTTP status; otherwise `Protocol` with the numeric code. Read the code with `json_rpc_code()` in either case. |
+| Invalid response without classified remote metadata, or local timeout | Respectively `Protocol` without a JSON-RPC code, or `Timeout`. |
 
 ## Events: caller-owned scheduling and cursors
 

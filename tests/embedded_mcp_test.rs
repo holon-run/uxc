@@ -403,12 +403,10 @@ async fn stateless_events_use_opaque_cursors_and_poll_once() {
         .poll_events_once(PollEventsParams::new("reading"))
         .await
         .unwrap_err();
-    assert_eq!(
-        err,
-        McpError::Protocol {
-            json_rpc_code: Some(-32026)
-        }
-    );
+    assert!(matches!(err, McpError::Remote(_)));
+    assert_eq!(err.json_rpc_code(), Some(-32026));
+    assert_eq!(err.http_status(), Some(200));
+    assert_eq!(err.remote_category(&["CURSOR_EXPIRED"]), None);
     verify_redacted(&err);
     client.close().await.unwrap();
     assert_eq!(
@@ -430,7 +428,12 @@ async fn failed_handshake_timeout_disconnect_and_delete_fallback() {
         ..Behavior::default()
     });
     let err = connect_error(non_mcp.options(McpHttpAuth::Anonymous)).await;
-    assert!(matches!(err, McpError::Protocol { .. }));
+    assert_eq!(
+        err,
+        McpError::Protocol {
+            json_rpc_code: None
+        }
+    );
     verify_redacted(&err);
     let slow = Fixture::start(Behavior {
         connect_delay: true,
@@ -445,10 +448,12 @@ async fn failed_handshake_timeout_disconnect_and_delete_fallback() {
         ..Behavior::default()
     });
     let mut client = connect(&expired).await;
-    assert_eq!(
-        client.list_tools().await.unwrap_err(),
-        McpError::Disconnected
-    );
+    let err = client.list_tools().await.unwrap_err();
+    assert!(matches!(err, McpError::Remote(_)));
+    assert!(err.is_disconnected());
+    assert_eq!(err.http_status(), Some(404));
+    assert_eq!(err.json_rpc_code(), None);
+    verify_redacted(&err);
     assert_eq!(
         client.list_tools().await.unwrap_err(),
         McpError::Disconnected
@@ -549,7 +554,10 @@ async fn explicit_profile_auth_is_sent_upfront_and_rejections_are_not_retried() 
         .poll_events_once(PollEventsParams::new("reading"))
         .await
         .unwrap_err();
-    assert_eq!(err, McpError::Authentication);
+    assert!(matches!(err, McpError::Remote(_)));
+    assert!(err.is_authentication());
+    assert_eq!(err.http_status(), Some(401));
+    assert_eq!(err.json_rpc_code(), None);
     verify_redacted(&err);
     let methods = rejecting.methods();
     assert_eq!(
