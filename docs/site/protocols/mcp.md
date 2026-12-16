@@ -5,6 +5,30 @@ For an in-process Rust integration, see the [embedded MCP client](./embedded-mcp
 UXC supports MCP servers over Streamable HTTP and stdio while preserving
 compatibility across the stateful and stateless protocol eras.
 
+## Pass a structured result to another tool
+
+A successful MCP call can return an empty `data.content` array. Check
+`data.structuredContent` before treating that as an empty answer. For example,
+[hSUM alpha.4](https://github.com/burkan2/hSUM#quickstart) returns local
+source citations there. This example assumes Bash, `jq` and an existing hSUM
+index in a disposable checkout of UXC. From the repository root, find
+the function that converts MCP results and reopen its source.
+
+```bash
+set -o pipefail
+citation=$(uxc "hsum mcp" evidence_search query=convert_tool_result_to_value limit:=1 |
+  jq -er 'select(.ok and (.data.isError != true)) |
+    .data.structuredContent.results[0].citation_uri // empty') &&
+  uxc "hsum mcp" evidence_get "citation_uri=$citation" verify_source_hash:=true |
+  jq -e 'select(.ok and (.data.isError != true)) |
+    .data.structuredContent | {content, source_hash_verification}'
+```
+
+The quoted argument keeps the URI intact. The second call runs only when
+the first produces a citation. Edit the matching file and repeat the
+`evidence_get` call with the saved URI. The original passage should still
+appear, with `source_hash_verification` set to `changed`.
+
 ## Version Support
 
 | Protocol | HTTP | stdio | Lifecycle |
