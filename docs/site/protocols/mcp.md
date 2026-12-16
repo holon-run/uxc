@@ -5,6 +5,32 @@ For an in-process Rust integration, see the [embedded MCP client](./embedded-mcp
 UXC supports MCP servers over Streamable HTTP and stdio while preserving
 compatibility across the stateful and stateless protocol eras.
 
+## Pass a structured result to another tool
+
+A successful MCP call can return an empty `data.content` array. Check
+`data.structuredContent` before treating that as an empty answer. From a UXC
+checkout, you can exercise this pattern locally against the repository's stdio
+test fixture with Bash and `jq`:
+
+```bash
+cargo build --locked --features test-server --bin uxc-test-mcp-stdio-server
+endpoint="./target/debug/uxc-test-mcp-stdio-server structured_content"
+
+set -o pipefail
+value=$(uxc "$endpoint" echo "message=file://src/lib.rs?line=1#top" |
+  jq -er 'select(.ok and (.data.isError != true)) |
+    .data.structuredContent.message // empty') &&
+  uxc "$endpoint" echo "message=$value" |
+  jq -e 'select(.ok and (.data.isError != true)) |
+    .data.structuredContent | {message, source, length}'
+```
+
+The quoted `"message=$value"` argument keeps values with URI or shell
+metacharacters intact. With `set -o pipefail`, `jq -er`, and `&&`, the second
+call runs only when the first succeeds with a non-empty value. The same pattern
+applies to any MCP server that returns identifiers, cursors, or citations in
+`data.structuredContent`.
+
 ## Version Support
 
 | Protocol | HTTP | stdio | Lifecycle |
