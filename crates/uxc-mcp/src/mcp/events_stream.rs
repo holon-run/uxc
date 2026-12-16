@@ -417,3 +417,95 @@ fn notification_to_message(
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn event_notification(item: Value) -> JsonRpcNotification {
+        serde_json::from_value(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/events/event",
+            "params": item,
+        }))
+        .unwrap()
+    }
+
+    fn decoded_event(item: Value) -> EventItem {
+        let notification = event_notification(item);
+        match notification_to_message(&notification, &RequestId::Number(3)).unwrap() {
+            EventStreamMessage::Event(event) => event,
+            other => panic!("expected Event, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn push_preserves_entity_and_operation_keys() {
+        let item = decoded_event(json!({
+            "eventId": "reading-9",
+            "name": "reading",
+            "data": {"value": 7},
+            "cursor": "stream-2",
+            "_meta": {"io.modelcontextprotocol/subscriptionId": 3},
+            "entityKey": "example:comment:42",
+            "operationKey": "example:comment:42:created",
+        }));
+        assert_eq!(item.entity_key.as_deref(), Some("example:comment:42"));
+        assert_eq!(
+            item.operation_key.as_deref(),
+            Some("example:comment:42:created")
+        );
+        assert_eq!(item.event_id, "reading-9");
+        assert_eq!(item.cursor.as_deref(), Some("stream-2"));
+        assert_eq!(item.data, json!({"value": 7}));
+
+        let wire = serde_json::to_value(&item).unwrap();
+        assert_eq!(wire["entityKey"], "example:comment:42");
+        assert_eq!(wire["operationKey"], "example:comment:42:created");
+        assert_eq!(wire["eventId"], "reading-9");
+        assert_eq!(wire["cursor"], "stream-2");
+        assert_eq!(wire["data"], json!({"value": 7}));
+    }
+
+    #[test]
+    fn push_keeps_missing_or_partial_identity_keys_absent() {
+        for (identity, entity, operation) in [
+            (json!({}), None, None),
+            (
+                json!({"entityKey": "example:comment:42"}),
+                Some("example:comment:42"),
+                None,
+            ),
+            (
+                json!({"operationKey": "example:comment:42:created"}),
+                None,
+                Some("example:comment:42:created"),
+            ),
+        ] {
+            let mut params = json!({
+                "eventId": "reading-9",
+                "name": "reading",
+                "data": {"value": 7},
+                "_meta": {"io.modelcontextprotocol/subscriptionId": 3},
+            });
+            if let Value::Object(identity) = identity {
+                params.as_object_mut().unwrap().extend(identity);
+            }
+            let item = decoded_event(params);
+            assert_eq!(item.entity_key.as_deref(), entity);
+            assert_eq!(item.operation_key.as_deref(), operation);
+            assert_eq!(item.event_id, "reading-9");
+
+            let wire = serde_json::to_value(&item).unwrap();
+            match entity {
+                Some(value) => assert_eq!(wire["entityKey"], value),
+                None => assert!(wire.get("entityKey").is_none()),
+            }
+            match operation {
+                Some(value) => assert_eq!(wire["operationKey"], value),
+                None => assert!(wire.get("operationKey").is_none()),
+            }
+        }
+    }
+}

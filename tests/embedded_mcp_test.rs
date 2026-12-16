@@ -241,6 +241,8 @@ async fn reply(
                     "params": {
                         "eventId": "reading-9", "name": "reading", "data": {"value": 7},
                         "cursor": "stream-2",
+                        "entityKey": "example:comment:42",
+                        "operationKey": "example:comment:42:created",
                         "_meta": {"io.modelcontextprotocol/subscriptionId": subscription}
                     }
                 })),
@@ -272,6 +274,8 @@ async fn reply(
         "events/poll" if rpc["params"]["cursor"] == "opaque+/=" => json!({
             "events": [{
                 "eventId": "reading-1", "name": "reading", "data": {"value": 4},
+                "entityKey": "example:comment:42",
+                "operationKey": "example:comment:42:created",
                 "_meta": {"groupKey": "reading", "summary": "value changed"}
             }],
             "cursor": "next+/=", "hasMore": true, "nextPollMs": 123,
@@ -676,10 +680,18 @@ async fn poll_events_preserves_server_event_meta() {
     let result = client.poll_events_once(poll).await.unwrap();
     let item = &result.events[0];
     assert_eq!(item.data, json!({"value": 4}));
+    assert_eq!(item.entity_key.as_deref(), Some("example:comment:42"));
+    assert_eq!(
+        item.operation_key.as_deref(),
+        Some("example:comment:42:created")
+    );
     assert_eq!(
         item._meta.as_ref(),
         Some(&json!({"groupKey": "reading", "summary": "value changed"}))
     );
+    let wire = serde_json::to_value(item).unwrap();
+    assert_eq!(wire["entityKey"], "example:comment:42");
+    assert_eq!(wire["operationKey"], "example:comment:42:created");
     client.close().await.unwrap();
 }
 
@@ -710,6 +722,14 @@ async fn event_stream_delivers_active_event_heartbeat_and_termination() {
         EventStreamMessage::Event(item) => {
             assert_eq!(item.event_id, "reading-9");
             assert_eq!(item.data, json!({"value": 7}));
+            assert_eq!(item.entity_key.as_deref(), Some("example:comment:42"));
+            assert_eq!(
+                item.operation_key.as_deref(),
+                Some("example:comment:42:created")
+            );
+            let wire = serde_json::to_value(&item).unwrap();
+            assert_eq!(wire["entityKey"], "example:comment:42");
+            assert_eq!(wire["operationKey"], "example:comment:42:created");
         }
         other => panic!("expected Event, got {other:?}"),
     }

@@ -131,6 +131,13 @@ are separate opaque values. `has_more` and `next_poll_ms` are hints for Holon's
 scheduler, not instructions to UXC. The client does not store cursors,
 acknowledge events, or schedule polls on its own.
 
+`EventItem` preserves the optional server-provided `entityKey` and
+`operationKey` strings on both poll and push deliveries. They are transport
+metadata only: the client never derives them from `data`, does not deduplicate
+by them, and re-serializing an item keeps the same camelCase names while
+omitting keys the server did not send. Existing `eventId`, `cursor`, and
+`data` values are unchanged.
+
 ## Event streams: SEP-3415 push subscriptions
 
 When the server advertises the Events extension, `open_event_stream` sends one
