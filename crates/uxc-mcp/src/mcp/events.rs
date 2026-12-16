@@ -1,6 +1,6 @@
 use super::{McpClient, McpError, Session};
 use crate::types::events_client_capabilities;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::time::timeout;
 
@@ -53,6 +53,83 @@ mod tests {
                 err.to_string(),
                 format!("events/poll.cursor: expected string or null, got {actual}")
             );
+        }
+    }
+
+    fn event_item(identity: Value) -> Value {
+        let mut item = json!({
+            "eventId": "reading-1",
+            "name": "reading",
+            "timestamp": "2026-12-16T00:00:00Z",
+            "data": {"value": 4},
+            "cursor": "next+/=",
+            "_meta": {"groupKey": "reading"},
+        });
+        if let Value::Object(identity) = identity {
+            item.as_object_mut().unwrap().extend(identity);
+        }
+        item
+    }
+
+    #[test]
+    fn poll_preserves_entity_and_operation_keys() {
+        let page = json!({
+            "events": [event_item(json!({
+                "entityKey": "example:comment:42",
+                "operationKey": "example:comment:42:created",
+            }))],
+            "cursor": "next+/=",
+        });
+        let result: PollEventsResult = serde_json::from_value(page).unwrap();
+        let item = &result.events[0];
+        assert_eq!(item.entity_key.as_deref(), Some("example:comment:42"));
+        assert_eq!(
+            item.operation_key.as_deref(),
+            Some("example:comment:42:created")
+        );
+        assert_eq!(item.event_id, "reading-1");
+        assert_eq!(item.cursor.as_deref(), Some("next+/="));
+        assert_eq!(item.data, json!({"value": 4}));
+
+        let wire = serde_json::to_value(item).unwrap();
+        assert_eq!(wire["entityKey"], "example:comment:42");
+        assert_eq!(wire["operationKey"], "example:comment:42:created");
+        assert_eq!(wire["eventId"], "reading-1");
+        assert_eq!(wire["cursor"], "next+/=");
+        assert_eq!(wire["data"], json!({"value": 4}));
+    }
+
+    #[test]
+    fn poll_keeps_missing_or_partial_identity_keys_absent() {
+        for (identity, entity, operation) in [
+            (json!({}), None, None),
+            (
+                json!({"entityKey": "example:comment:42"}),
+                Some("example:comment:42"),
+                None,
+            ),
+            (
+                json!({"operationKey": "example:comment:42:created"}),
+                None,
+                Some("example:comment:42:created"),
+            ),
+        ] {
+            let page = json!({"events": [event_item(identity)]});
+            let result: PollEventsResult = serde_json::from_value(page).unwrap();
+            let item = &result.events[0];
+            assert_eq!(item.entity_key.as_deref(), entity);
+            assert_eq!(item.operation_key.as_deref(), operation);
+            assert_eq!(item.event_id, "reading-1");
+
+            let wire = serde_json::to_value(item).unwrap();
+            match entity {
+                Some(value) => assert_eq!(wire["entityKey"], value),
+                None => assert!(wire.get("entityKey").is_none()),
+            }
+            match operation {
+                Some(value) => assert_eq!(wire["operationKey"], value),
+                None => assert!(wire.get("operationKey").is_none()),
+            }
         }
     }
 }
@@ -117,7 +194,7 @@ pub struct ListEventsResult {
 }
 
 /// One received event. Treat all server-supplied fields as untrusted.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct EventItem {
@@ -126,15 +203,31 @@ pub struct EventItem {
     /// Event descriptor name.
     pub name: String,
     /// Optional server-provided timestamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<String>,
     /// Dynamic event payload.
     pub data: Value,
     /// Opaque cursor associated with this item, if supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+
+    /// Optional server-provided business entity key, preserved verbatim.
+    ///
+    /// Hosts can use it to correlate multiple deliveries that concern the
+    /// same entity, for example one comment. It is transport metadata only:
+    /// the client never derives it from `data`, and it does not deduplicate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_key: Option<String>,
+
+    /// Optional server-provided operation key for this occurrence, preserved
+    /// verbatim. It names the operation that produced the event; the client
+    /// does not infer it when the server omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_key: Option<String>,
 
     /// Optional server extension metadata (`_meta`), for example index or
     /// wake-gating hints. Untrusted; kept separate from the business `data`.
-    #[serde(rename = "_meta", default)]
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
     pub _meta: Option<Value>,
 }
 
