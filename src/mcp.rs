@@ -2,11 +2,17 @@
 //! For disk-free embedding, depend directly on `uxc-mcp`.
 
 pub use uxc_mcp::{
-    CredentialError, CredentialProvider, EventDescriptor, EventItem, EventStreamHandle,
-    EventStreamMessage, ListEventsParams, ListEventsResult, ManagedCredentials, McpCallToolResult,
-    McpCapabilities, McpDiscovery, McpError, McpServerInfo, McpSessionPolicy, McpSessionPool,
-    McpSessionSnapshot, McpTimeouts, McpTool, PollEventsParams, PollEventsResult,
-    StreamEventsParams,
+    CollectEventsParams, CollectEventsResult, CollectedEvent, CredentialError, CredentialProvider,
+    EventConsumptionDeclaration, EventConsumptionError, EventConsumptionMode, EventDescriptor,
+    EventGapKind, EventInboxHints, EventInboxLifecycle, EventItem, EventRecoveryMode,
+    EventStreamGap, EventStreamHandle, EventStreamMessage, EventWakeClass, ListEventsParams,
+    ListEventsResult, ManagedCredentials, McpCallToolResult, McpCapabilities, McpDiscovery,
+    McpError, McpRemoteErrorScope, McpRemoteFailure, McpServerInfo, McpSessionPolicy,
+    McpSessionPool, McpSessionSnapshot, McpStructuredRemoteError, McpTimeouts, McpTool,
+    PollEventsParams, PollEventsResult, ResolveEventParams, ResolveEventResult,
+    ResolvedEventConsumption, ResolvedEventStream, RoutePredicate, RoutePredicateBranch,
+    RoutePredicateMode, RoutePredicateOp, RoutePredicateTerm, StreamEventsParams,
+    VerifiedUpstreamIdentity, CONSUMPTION_META_KEY,
 };
 
 use serde_json::Value;
@@ -156,6 +162,22 @@ impl McpClient {
         params: PollEventsParams,
     ) -> Result<PollEventsResult, McpError> {
         self.0.poll_events_once(params).await
+    }
+
+    /// Send one side-effect-free `events/resolve` request.
+    pub async fn resolve_event(
+        &mut self,
+        params: ResolveEventParams,
+    ) -> Result<ResolveEventResult, McpError> {
+        self.0.resolve_event(params).await
+    }
+
+    /// Send one exclusive stream `events/collect` batch request.
+    pub async fn collect_events_once(
+        &mut self,
+        params: CollectEventsParams,
+    ) -> Result<CollectEventsResult, McpError> {
+        self.0.collect_events_once(params).await
     }
 
     /// Open a push subscription.

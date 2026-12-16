@@ -4,17 +4,26 @@
 //! best effort; await [`McpClient::close`] for explicit cleanup.
 
 mod events;
+mod events_contract;
 mod events_stream;
 
 pub use events::{
     EventDescriptor, EventItem, ListEventsParams, ListEventsResult, PollEventsParams,
     PollEventsResult,
 };
+pub use events_contract::{
+    CollectEventsParams, CollectEventsResult, CollectedEvent, EventConsumptionDeclaration,
+    EventConsumptionError, EventConsumptionMode, EventGapKind, EventInboxHints,
+    EventInboxLifecycle, EventRecoveryMode, EventStreamGap, EventWakeClass, ResolveEventParams,
+    ResolveEventResult, ResolvedEventConsumption, ResolvedEventStream, RoutePredicate,
+    RoutePredicateBranch, RoutePredicateMode, RoutePredicateOp, RoutePredicateTerm,
+    VerifiedUpstreamIdentity, CONSUMPTION_META_KEY,
+};
 pub use events_stream::{EventStreamHandle, EventStreamMessage, StreamEventsParams};
 
 use crate::auth_handle::HttpAuthHandle;
-pub use crate::error::McpRemoteFailure;
 use crate::error::TransportFailure;
+pub use crate::error::{McpRemoteErrorScope, McpRemoteFailure, McpStructuredRemoteError};
 use crate::http_transport::{managed_credentials_are_usable, McpHttpTransport};
 use crate::profile::Profile;
 use crate::stdio_client::McpStdioClient;
@@ -153,6 +162,12 @@ pub enum McpError {
         /// JSON type name, without the offending value.
         actual: &'static str,
     },
+    /// The collect result's cursor has the wrong JSON type.
+    #[error("events/collect.cursor: expected string or null, got {actual}")]
+    CollectCursorType {
+        /// JSON type name, without the offending value.
+        actual: &'static str,
+    },
     /// The server did not negotiate a required capability.
     #[error("MCP capability is not supported")]
     UnsupportedCapability,
@@ -182,6 +197,15 @@ impl McpError {
         known.iter().copied().find(|&known| known == category)
     }
 
+    /// Return a validated contract v1 structured remote error classification,
+    /// if the JSON-RPC `error.data` satisfied the closed v1 schema.
+    pub fn structured_remote_error(&self) -> Option<&McpStructuredRemoteError> {
+        match self {
+            Self::Remote(failure) => failure.structured.as_ref(),
+            _ => None,
+        }
+    }
+
     /// HTTP status observed by the MCP transport, never a status supplied in
     /// JSON-RPC `error.data` (which may describe a different service).
     pub fn http_status(&self) -> Option<u16> {
@@ -202,7 +226,7 @@ impl McpError {
             || matches!(self, Self::Remote(failure) if failure.session_expired)
     }
 
-    fn protocol() -> Self {
+    pub(super) fn protocol() -> Self {
         Self::Protocol {
             json_rpc_code: None,
         }
@@ -210,7 +234,11 @@ impl McpError {
 
     fn from_transport(err: anyhow::Error) -> Self {
         let err = match err.downcast::<McpRemoteFailure>() {
-            Ok(failure) if failure.category.is_some() || failure.http_status.is_some() => {
+            Ok(failure)
+                if failure.category.is_some()
+                    || failure.structured.is_some()
+                    || failure.http_status.is_some() =>
+            {
                 return Self::Remote(failure);
             }
             Ok(failure) => {

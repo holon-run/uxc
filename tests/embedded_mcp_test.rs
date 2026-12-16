@@ -6,8 +6,9 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uxc::mcp::{
-    EventStreamMessage, ListEventsParams, ManagedCredentials, McpClient, McpConnectOptions,
-    McpEndpoint, McpError, McpHttpAuth, PollEventsParams, StreamEventsParams,
+    CollectEventsParams, EventConsumptionMode, EventGapKind, EventRecoveryMode, EventStreamMessage,
+    ListEventsParams, ManagedCredentials, McpClient, McpConnectOptions, McpEndpoint, McpError,
+    McpHttpAuth, McpRemoteErrorScope, PollEventsParams, ResolveEventParams, StreamEventsParams,
 };
 
 const SECRET: &str = "sensitive-fixture-value";
@@ -223,8 +224,69 @@ async fn reply(
         "tools/list" if rpc["params"]["cursor"] == "next" => json!({"tools": [{"name": "two"}]}),
         "tools/list" => json!({"tools": [{"name": "one"}], "nextCursor": "next"}),
         "events/list" if rpc["params"]["cursor"] == "page+/=" => {
-            json!({"events": [{"name": "reading", "delivery": ["poll"]}]})
+            json!({"events": [{
+                "name": "reading",
+                "delivery": ["poll"],
+                "_meta": {
+                    "io.holon.consumption": {
+                        "schemaVersion": 1,
+                        "mode": "exclusive_single_consumer",
+                        "recovery": "offset"
+                    }
+                }
+            }]})
         }
+        "events/resolve" if behavior.events => json!({
+            "schemaVersion": 1,
+            "consumption": {
+                "mode": "exclusive_single_consumer",
+                "recovery": "offset"
+            },
+            "verifiedUpstream": {
+                "environment": "api.telegram.org",
+                "principalKind": "telegram_bot",
+                "principalId": "7700112233"
+            },
+            "stream": {
+                "streamId": "updates",
+                "intakeScopeDigest": "sha256:tg",
+                "intakeArguments": {}
+            },
+            "route": { "schemaVersion": 1, "mode": "match_all" }
+        }),
+        "events/collect" if behavior.events && rpc["params"]["streamId"] == "conflict" => {
+            return response(
+                200,
+                json!({
+                    "jsonrpc": "2.0", "id": rpc["id"],
+                    "error": {
+                        "code": -32000, "message": SECRET,
+                        "data": {
+                            "schemaVersion": 1,
+                            "code": "GET_UPDATES_CONFLICT",
+                            "scope": "host",
+                            "retryable": true,
+                            "retryAfterMs": 2000
+                        }
+                    }
+                })
+                .to_string(),
+            );
+        }
+        "events/collect" if behavior.events => json!({
+            "schemaVersion": 1,
+            "streamId": "updates",
+            "events": [],
+            "cursor": "",
+            "hasMore": false,
+            "gap": {
+                "kind": "live_disconnect",
+                "replayable": false,
+                "reason": "reconnected",
+                "sinceCursor": "c1",
+                "observedAt": "2026-12-16T08:41:00Z"
+            }
+        }),
         "events/stream" if behavior.events => {
             let subscription = rpc["id"].clone();
             let frame = |value: Value| format!("event: message\ndata: {}\n\n", value);
@@ -773,5 +835,54 @@ async fn call_tool_rejects_empty_name_without_sending_a_request() {
     verify_redacted(&err);
     // No request was sent, so the session remains usable.
     client.call_tool("one", None).await.unwrap();
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn root_mcp_wrapper_forwards_exclusive_resolve_collect_gap_and_structured_error() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        events: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    let page = client
+        .list_events_page(ListEventsParams {
+            cursor: Some("page+/=".into()),
+        })
+        .await
+        .unwrap();
+    let decl = page.events[0].consumption_declaration().unwrap().unwrap();
+    assert_eq!(decl.mode, EventConsumptionMode::ExclusiveSingleConsumer);
+    assert_eq!(decl.recovery, Some(EventRecoveryMode::Offset));
+
+    let resolved = client
+        .resolve_event(ResolveEventParams::new("reading"))
+        .await
+        .unwrap();
+    assert_eq!(resolved.stream.stream_id, "updates");
+
+    let collected = client
+        .collect_events_once(CollectEventsParams::new("updates"))
+        .await
+        .unwrap();
+    assert_eq!(collected.cursor.as_deref(), Some(""));
+    assert_eq!(
+        collected.gap.as_ref().map(|g| g.kind),
+        Some(EventGapKind::LiveDisconnect)
+    );
+
+    let err = client
+        .collect_events_once(CollectEventsParams::new("conflict"))
+        .await
+        .unwrap_err();
+    verify_redacted(&err);
+    let structured = err.structured_remote_error().unwrap();
+    assert_eq!(
+        structured.code(&["GET_UPDATES_CONFLICT"]),
+        Some("GET_UPDATES_CONFLICT")
+    );
+    assert_eq!(structured.scope, McpRemoteErrorScope::Host);
+    assert_eq!(structured.retry_after_ms, Some(2000));
     client.close().await.unwrap();
 }

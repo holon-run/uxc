@@ -1,3 +1,6 @@
+use super::events_contract::{
+    parse_consumption_declaration, EventConsumptionDeclaration, EventConsumptionError,
+};
 use super::{McpClient, McpError, Session};
 use crate::types::events_client_capabilities;
 use serde::{Deserialize, Serialize};
@@ -163,23 +166,43 @@ impl PollEventsParams {
 }
 
 /// One event advertised by the server.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct EventDescriptor {
-    /// Name accepted by `events/poll`.
+    /// Name accepted by `events/poll` or `events/resolve`.
     pub name: String,
     /// Optional display title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Optional untrusted description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// JSON Schema for arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_schema: Option<Value>,
     /// JSON Schema for event data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_schema: Option<Value>,
     /// Advertised delivery modes, such as `poll` or `webhook`.
     #[serde(default)]
     pub delivery: Vec<String>,
+    /// Optional server extension metadata (`_meta`), preserved verbatim.
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+impl EventDescriptor {
+    /// Parse `_meta["io.holon.consumption"]` according to contract v1.
+    ///
+    /// Returns `Ok(None)` when `_meta` is absent or contains only unrelated
+    /// extension keys; unknown extensions are never misrecognized as exclusive
+    /// declarations.
+    pub fn consumption_declaration(
+        &self,
+    ) -> Result<Option<EventConsumptionDeclaration>, EventConsumptionError> {
+        parse_consumption_declaration(self.meta.as_ref())
+    }
 }
 
 /// One event catalog page, never automatically advanced.
@@ -326,7 +349,11 @@ impl McpClient {
         wire.try_into()
     }
 
-    async fn events_request(&mut self, method: &str, params: Value) -> Result<Value, McpError> {
+    pub(super) async fn events_request(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, McpError> {
         if !self.discovery.capabilities.events {
             return Err(McpError::UnsupportedCapability);
         }
