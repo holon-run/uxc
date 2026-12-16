@@ -685,7 +685,9 @@ impl McpHttpTransport {
 
     fn request_name(request: &JsonRpcRequest) -> Result<Option<&str>> {
         let key = match request.method.as_str() {
-            "tools/call" | "prompts/get" | "events/poll" | "events/stream" => "name",
+            "tools/call" | "prompts/get" | "events/poll" | "events/stream" | "events/resolve" => {
+                "name"
+            }
             "resources/read" => "uri",
             _ => return Ok(None),
         };
