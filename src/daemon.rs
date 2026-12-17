@@ -9258,6 +9258,7 @@ fn build_stdio_spawn_options(
     Ok(Some(adapters::mcp::StdioSpawnOptions {
         env_overrides,
         cwd,
+        env_mode: adapters::mcp::StdioEnvMode::Inherit,
     }))
 }
 

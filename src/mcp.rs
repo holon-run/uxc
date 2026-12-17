@@ -11,8 +11,8 @@ pub use uxc_mcp::{
     McpSessionPool, McpSessionSnapshot, McpStructuredRemoteError, McpTimeouts, McpTool,
     PollEventsParams, PollEventsResult, ResolveEventParams, ResolveEventResult,
     ResolvedEventConsumption, ResolvedEventStream, RoutePredicate, RoutePredicateBranch,
-    RoutePredicateMode, RoutePredicateOp, RoutePredicateTerm, StreamEventsParams,
-    VerifiedUpstreamIdentity, CONSUMPTION_META_KEY,
+    RoutePredicateMode, RoutePredicateOp, RoutePredicateTerm, StdioEnvMode, StreamEventsParams,
+    VerifiedUpstreamIdentity, CLEAN_ENV_BASE_ALLOWLIST, CONSUMPTION_META_KEY,
 };
 
 use serde_json::Value;
@@ -23,7 +23,9 @@ use uxc_mcp as embedded;
 /// Deliberately not `Debug`: arguments, environment values and URLs may be secret.
 #[non_exhaustive]
 pub enum McpEndpoint {
-    /// Local child process; environment overrides are added to the inherited environment.
+    /// Local child process; environment overrides are layered onto either the
+    /// inherited environment (default) or a minimal clean allowlist when
+    /// [`McpConnectOptions::stdio_env`] is [`StdioEnvMode::Clean`].
     Stdio {
         /// Executable name or path.
         program: String,
@@ -62,15 +64,32 @@ pub struct McpConnectOptions {
     pub endpoint: McpEndpoint,
     /// Connect, request and close deadlines.
     pub timeouts: McpTimeouts,
+    /// Environment inheritance mode for stdio subprocesses. Ignored for HTTP endpoints.
+    /// Defaults to [`StdioEnvMode::Inherit`] for backward compatibility.
+    pub stdio_env: StdioEnvMode,
 }
 
 impl McpConnectOptions {
-    /// Configure an endpoint with the default timeouts.
+    /// Configure an endpoint with the default timeouts and inherited stdio environment.
     pub fn new(endpoint: McpEndpoint) -> Self {
         Self {
             endpoint,
             timeouts: McpTimeouts::default(),
+            stdio_env: StdioEnvMode::default(),
         }
+    }
+
+    /// Override connect, request, and close deadlines.
+    pub fn with_timeouts(mut self, timeouts: McpTimeouts) -> Self {
+        self.timeouts = timeouts;
+        self
+    }
+
+    /// Configure the environment mode for stdio subprocesses.
+    /// Ignored for Streamable HTTP endpoints.
+    pub fn with_stdio_env(mut self, mode: StdioEnvMode) -> Self {
+        self.stdio_env = mode;
+        self
     }
 }
 
@@ -81,6 +100,7 @@ impl McpClient {
     /// Connect and negotiate one stdio or Streamable HTTP session.
     pub async fn connect(options: McpConnectOptions) -> Result<Self, McpError> {
         let timeouts = options.timeouts;
+        let stdio_env = options.stdio_env;
         if timeouts.connect.is_zero() || timeouts.request.is_zero() || timeouts.close.is_zero() {
             return Err(McpError::Configuration);
         }
@@ -120,9 +140,13 @@ impl McpClient {
                     embedded::McpEndpoint::StreamableHttp { url, auth }
                 }
             };
-            embedded::McpClient::connect(embedded::McpConnectOptions { endpoint, timeouts })
-                .await
-                .map(Self)
+            embedded::McpClient::connect(embedded::McpConnectOptions {
+                endpoint,
+                timeouts,
+                stdio_env,
+            })
+            .await
+            .map(Self)
         })
         .await
         .map_err(|_| McpError::Timeout)?
