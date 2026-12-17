@@ -8,7 +8,8 @@ use std::time::Duration;
 use uxc::mcp::{
     CollectEventsParams, EventConsumptionMode, EventGapKind, EventRecoveryMode, EventStreamMessage,
     ListEventsParams, ManagedCredentials, McpClient, McpConnectOptions, McpEndpoint, McpError,
-    McpHttpAuth, McpRemoteErrorScope, PollEventsParams, ResolveEventParams, StreamEventsParams,
+    McpHttpAuth, McpRemoteErrorScope, PollEventsParams, ResolveEventParams, StdioEnvMode,
+    StreamEventsParams,
 };
 
 const SECRET: &str = "sensitive-fixture-value";
@@ -885,4 +886,49 @@ async fn root_mcp_wrapper_forwards_exclusive_resolve_collect_gap_and_structured_
     assert_eq!(structured.scope, McpRemoteErrorScope::Host);
     assert_eq!(structured.retry_after_ms, Some(2000));
     client.close().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[serial]
+async fn root_mcp_wrapper_forwards_clean_stdio_env_mode() {
+    let saved_sentinel = std::env::var_os("UXC_ROOT_WRAPPER_SENTINEL");
+    std::env::set_var("UXC_ROOT_WRAPPER_SENTINEL", "parent-only-secret");
+
+    let script = r#"
+        IFS= read -r request || exit 1
+        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"clean-wrapper-fixture","version":"1"}}}'
+        IFS= read -r request || exit 1
+        printf '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"sentinel=%s;declared=%s;tmpdir=%s"}]}}\n' "${UXC_ROOT_WRAPPER_SENTINEL:-}" "${DECLARED_KEY:-}" "${TMPDIR:-}"
+        while IFS= read -r request; do :; done
+    "#;
+    let controlled_tmp = tempfile::tempdir().unwrap();
+    let controlled_tmp_str = controlled_tmp.path().to_str().unwrap().to_string();
+    let options = McpConnectOptions::new(McpEndpoint::Stdio {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into(), "clean-wrapper-fixture".into()],
+        env_overrides: [
+            ("DECLARED_KEY".into(), "declared-value".into()),
+            ("TMPDIR".into(), controlled_tmp_str.clone()),
+        ]
+        .into(),
+    })
+    .with_stdio_env(StdioEnvMode::Clean);
+
+    let connect_result = McpClient::connect(options).await;
+
+    match saved_sentinel {
+        Some(value) => std::env::set_var("UXC_ROOT_WRAPPER_SENTINEL", value),
+        None => std::env::remove_var("UXC_ROOT_WRAPPER_SENTINEL"),
+    }
+
+    let mut client = connect_result.unwrap();
+    let result = client.call_tool("check_env", None).await.unwrap();
+    client.close().await.unwrap();
+
+    let text = result.content[0]["text"].as_str().unwrap();
+    assert_eq!(
+        text,
+        format!("sentinel=;declared=declared-value;tmpdir={controlled_tmp_str}")
+    );
 }

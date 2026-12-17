@@ -28,6 +28,7 @@ use crate::http_transport::{managed_credentials_are_usable, McpHttpTransport};
 use crate::profile::Profile;
 use crate::stdio_client::McpStdioClient;
 use crate::transport::StdioSpawnOptions;
+pub use crate::transport::{StdioEnvMode, CLEAN_ENV_BASE_ALLOWLIST};
 use crate::types::{CallToolResult, ServerCapabilities, ServerInfo, Tool};
 pub use crate::{CredentialError, CredentialProvider, ManagedCredentials};
 use serde_json::Value;
@@ -38,7 +39,9 @@ use tokio::time::timeout;
 /// Deliberately not `Debug`: arguments, environment values and URLs may be secret.
 #[non_exhaustive]
 pub enum McpEndpoint {
-    /// Local child process; environment overrides are added to the inherited environment.
+    /// Local child process; environment overrides are layered onto either the
+    /// inherited environment (default) or a minimal clean allowlist when
+    /// [`McpConnectOptions::stdio_env`] is [`StdioEnvMode::Clean`].
     Stdio {
         /// Executable name or path.
         program: String,
@@ -119,15 +122,32 @@ pub struct McpConnectOptions {
     pub endpoint: McpEndpoint,
     /// Connect, request and close deadlines.
     pub timeouts: McpTimeouts,
+    /// Environment inheritance mode for stdio subprocesses. Ignored for HTTP endpoints.
+    /// Defaults to [`StdioEnvMode::Inherit`] for backward compatibility.
+    pub stdio_env: StdioEnvMode,
 }
 
 impl McpConnectOptions {
-    /// Configure an endpoint with the default timeouts.
+    /// Configure an endpoint with the default timeouts and inherited stdio environment.
     pub fn new(endpoint: McpEndpoint) -> Self {
         Self {
             endpoint,
             timeouts: McpTimeouts::default(),
+            stdio_env: StdioEnvMode::default(),
         }
+    }
+
+    /// Override connect, request, and close deadlines.
+    pub fn with_timeouts(mut self, timeouts: McpTimeouts) -> Self {
+        self.timeouts = timeouts;
+        self
+    }
+
+    /// Configure the environment mode for stdio subprocesses.
+    /// Ignored for Streamable HTTP endpoints.
+    pub fn with_stdio_env(mut self, mode: StdioEnvMode) -> Self {
+        self.stdio_env = mode;
+        self
     }
 }
 
@@ -439,6 +459,7 @@ impl McpClient {
 
     async fn connect_inner(options: McpConnectOptions) -> Result<Self, McpError> {
         let timeouts = options.timeouts;
+        let stdio_env = options.stdio_env;
         let (session, discovery) = match options.endpoint {
             McpEndpoint::Stdio {
                 program,
@@ -454,6 +475,7 @@ impl McpClient {
                     StdioSpawnOptions {
                         env_overrides: env_overrides.into_iter().collect(),
                         cwd: None,
+                        env_mode: stdio_env,
                     },
                     timeouts.connect,
                 )

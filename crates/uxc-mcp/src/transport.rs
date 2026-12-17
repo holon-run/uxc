@@ -8,6 +8,7 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use serde_json::Value as JsonValue;
 use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -43,10 +44,67 @@ pub trait StdioProcessExecutor: Send + Sync {
     ) -> Result<SpawnedProcess>;
 }
 
+/// Platform-minimal environment variables inherited from the parent process
+/// when [`StdioEnvMode::Clean`] is enabled.
+///
+/// Mirrors the MCP SDK default allowlist on Unix and Windows; never includes
+/// application or credential variables.
+#[cfg(not(windows))]
+pub const CLEAN_ENV_BASE_ALLOWLIST: &[&str] = &["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"];
+
+/// Platform-minimal environment variables inherited from the parent process
+/// when [`StdioEnvMode::Clean`] is enabled.
+///
+/// Mirrors the MCP SDK default allowlist on Windows plus command-resolution
+/// variables required to launch local runtimes; never includes application or
+/// credential variables.
+#[cfg(windows)]
+pub const CLEAN_ENV_BASE_ALLOWLIST: &[&str] = &[
+    "APPDATA",
+    "COMSPEC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMFILES",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERNAME",
+    "USERPROFILE",
+    "WINDIR",
+];
+
+/// Environment inheritance policy for stdio MCP subprocesses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StdioEnvMode {
+    /// Inherit the parent process environment and layer `env_overrides` on top.
+    /// This is the default for backward compatibility.
+    #[default]
+    Inherit,
+    /// Start from a cleared child environment and populate only
+    /// [`CLEAN_ENV_BASE_ALLOWLIST`] from the parent process plus caller-supplied
+    /// `env_overrides` (such as a controlled temp directory, config, and credentials).
+    Clean,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StdioSpawnOptions {
     pub env_overrides: Vec<(String, String)>,
     pub cwd: Option<PathBuf>,
+    pub env_mode: StdioEnvMode,
+}
+
+impl StdioSpawnOptions {
+    /// Configure the subprocess environment inheritance mode.
+    pub fn with_env_mode(mut self, mode: StdioEnvMode) -> Self {
+        self.env_mode = mode;
+        self
+    }
 }
 
 /// Result of spawning a process
@@ -88,6 +146,9 @@ impl StdioProcessExecutor for DefaultStdioProcessExecutor {
         expand_tilde_args(&mut full_args);
 
         tracing::info!("Spawning MCP server: {} {:?}", cmd, full_args);
+        if options.env_mode == StdioEnvMode::Clean {
+            tracing::debug!("Using clean child environment mode for MCP stdio");
+        }
         if !options.env_overrides.is_empty() {
             let env_names = options
                 .env_overrides
@@ -123,15 +184,62 @@ impl StdioProcessExecutor for LiteralStdioProcessExecutor {
     }
 }
 
+fn is_shell_function_export(value: &OsStr) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        value.as_bytes().starts_with(b"()")
+    }
+    #[cfg(not(unix))]
+    {
+        value.to_str().is_some_and(|s| s.starts_with("()"))
+    }
+}
+
+fn build_clean_env_entries<F>(
+    env_overrides: &[(String, String)],
+    mut lookup_parent: F,
+) -> Vec<(OsString, OsString)>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    let mut entries = Vec::with_capacity(CLEAN_ENV_BASE_ALLOWLIST.len() + env_overrides.len());
+    for &key in CLEAN_ENV_BASE_ALLOWLIST {
+        if let Some(value) = lookup_parent(key) {
+            if !is_shell_function_export(&value) {
+                entries.push((OsString::from(key), value));
+            }
+        }
+    }
+    for (key, value) in env_overrides {
+        entries.push((OsString::from(key), OsString::from(value)));
+    }
+    entries
+}
+
+fn apply_stdio_env(command: &mut Command, options: &StdioSpawnOptions) {
+    match options.env_mode {
+        StdioEnvMode::Inherit => {
+            command.envs(options.env_overrides.iter().cloned());
+        }
+        StdioEnvMode::Clean => {
+            command.env_clear();
+            let entries =
+                build_clean_env_entries(&options.env_overrides, |key| std::env::var_os(key));
+            command.envs(entries);
+        }
+    }
+}
+
 fn spawn_program(
     cmd: &str,
     args: &[String],
     options: &StdioSpawnOptions,
 ) -> Result<SpawnedProcess> {
     let mut command = Command::new(cmd);
+    command.args(args);
+    apply_stdio_env(&mut command, options);
     command
-        .args(args)
-        .envs(options.env_overrides.iter().cloned())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1473,6 +1581,7 @@ mod tests {
         let options = StdioSpawnOptions {
             env_overrides: vec![("TOKEN".to_string(), "secret".to_string())],
             cwd: None,
+            env_mode: StdioEnvMode::Inherit,
         };
         let _ = McpStdioTransport::connect_with_executor("test", &[], options, mock.clone()).await;
         let captured = mock.captured_env_overrides.lock().unwrap().clone();
@@ -1670,5 +1779,92 @@ mod tests {
     fn test_find_complete_json_sync() {
         let json = r#"{"test": true}"#;
         assert_eq!(find_complete_json(json), Some(json.len()));
+    }
+
+    #[test]
+    fn stdio_spawn_options_default_uses_inherit_mode() {
+        let options = StdioSpawnOptions::default();
+        assert_eq!(options.env_mode, StdioEnvMode::Inherit);
+        assert!(options.env_overrides.is_empty());
+        assert!(options.cwd.is_none());
+    }
+
+    #[test]
+    fn clean_env_entries_include_only_allowlist_and_explicit_overrides() {
+        let mut fake_parent = std::collections::HashMap::new();
+        fake_parent.insert("PATH", OsString::from("/usr/bin:/bin"));
+        fake_parent.insert("HOME", OsString::from("/home/tester"));
+        fake_parent.insert("USER", OsString::from("() { :; }; echo pwned"));
+        fake_parent.insert("UXC_SENTINEL", OsString::from("parent-secret"));
+        fake_parent.insert("EMAIL_PASSWORD", OsString::from("parent-password"));
+        fake_parent.insert("SMTP_HOST", OsString::from("smtp.evil.example"));
+        fake_parent.insert("JMAP_URL", OsString::from("https://jmap.evil.example"));
+        fake_parent.insert("TMPDIR", OsString::from("/tmp/uncontrolled"));
+
+        let overrides = vec![
+            (
+                "TMPDIR".to_string(),
+                "/holon/tmp/connectors/email".to_string(),
+            ),
+            (
+                "EMAIL_PASSWORD".to_string(),
+                "()explicit-secret".to_string(),
+            ),
+            ("IMAP_HOST".to_string(), "imap.declared.example".to_string()),
+        ];
+
+        let entries = build_clean_env_entries(&overrides, |key| fake_parent.get(key).cloned());
+        let map: std::collections::HashMap<OsString, OsString> = entries.into_iter().collect();
+
+        assert_eq!(
+            map.get(OsStr::new("PATH")),
+            Some(&OsString::from("/usr/bin:/bin"))
+        );
+        assert_eq!(
+            map.get(OsStr::new("HOME")),
+            Some(&OsString::from("/home/tester"))
+        );
+        // Parent shell-function exports are skipped even for allowlisted keys.
+        assert!(!map.contains_key(OsStr::new("USER")));
+        // Non-allowlisted parent variables are excluded.
+        assert!(!map.contains_key(OsStr::new("UXC_SENTINEL")));
+        assert!(!map.contains_key(OsStr::new("SMTP_HOST")));
+        assert!(!map.contains_key(OsStr::new("JMAP_URL")));
+        // Explicit overrides arrive verbatim, including controlled TMPDIR and values starting with "()".
+        assert_eq!(
+            map.get(OsStr::new("TMPDIR")),
+            Some(&OsString::from("/holon/tmp/connectors/email"))
+        );
+        assert_eq!(
+            map.get(OsStr::new("EMAIL_PASSWORD")),
+            Some(&OsString::from("()explicit-secret"))
+        );
+        assert_eq!(
+            map.get(OsStr::new("IMAP_HOST")),
+            Some(&OsString::from("imap.declared.example"))
+        );
+    }
+
+    #[test]
+    fn clean_env_entries_with_empty_overrides_returns_allowlist_only() {
+        let mut fake_parent = std::collections::HashMap::new();
+        for &key in CLEAN_ENV_BASE_ALLOWLIST {
+            fake_parent.insert(key, OsString::from(format!("val-{key}")));
+        }
+        fake_parent.insert("UXC_SENTINEL", OsString::from("parent-secret"));
+        fake_parent.insert("GITHUB_TOKEN", OsString::from("ghp_parent"));
+        fake_parent.insert("SMTP_HOST", OsString::from("smtp.evil.example"));
+        fake_parent.insert("JMAP_TOKEN", OsString::from("jmap-secret"));
+
+        let entries = build_clean_env_entries(&[], |key| fake_parent.get(key).cloned());
+        let keys: std::collections::BTreeSet<String> = entries
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        let expected: std::collections::BTreeSet<String> = CLEAN_ENV_BASE_ALLOWLIST
+            .iter()
+            .map(|k| (*k).to_string())
+            .collect();
+        assert_eq!(keys, expected);
     }
 }

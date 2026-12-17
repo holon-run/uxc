@@ -145,18 +145,16 @@ fn stdio_options(spawn_log: Option<&Path>) -> McpConnectOptions {
     if let Some(path) = spawn_log {
         env_overrides.insert("SPAWN_LOG_PATH".into(), path.display().to_string());
     }
-    McpConnectOptions {
-        endpoint: McpEndpoint::Stdio {
-            program: "python3".into(),
-            args: vec!["-u".into(), "-c".into(), STATEFUL_STDIO_MCP_PY.into()],
-            env_overrides,
-        },
-        timeouts: McpTimeouts {
-            connect: Duration::from_secs(5),
-            request: Duration::from_secs(5),
-            close: Duration::from_secs(2),
-        },
-    }
+    McpConnectOptions::new(McpEndpoint::Stdio {
+        program: "python3".into(),
+        args: vec!["-u".into(), "-c".into(), STATEFUL_STDIO_MCP_PY.into()],
+        env_overrides,
+    })
+    .with_timeouts(McpTimeouts {
+        connect: Duration::from_secs(5),
+        request: Duration::from_secs(5),
+        close: Duration::from_secs(2),
+    })
 }
 
 #[tokio::test]
@@ -696,16 +694,16 @@ async fn streamable_http_session_pool_reuses_mcp_session_id_and_deletes_on_evict
         let _ = server.await;
     });
 
-    let http_opts = || McpConnectOptions {
-        endpoint: McpEndpoint::StreamableHttp {
+    let http_opts = || {
+        McpConnectOptions::new(McpEndpoint::StreamableHttp {
             url: format!("http://{addr}/mcp"),
             auth: McpHttpAuth::Anonymous,
-        },
-        timeouts: McpTimeouts {
+        })
+        .with_timeouts(McpTimeouts {
             connect: Duration::from_secs(5),
             request: Duration::from_secs(5),
             close: Duration::from_secs(2),
-        },
+        })
     };
 
     let pool = McpSessionPool::new();

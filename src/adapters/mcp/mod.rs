@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{debug, info};
-pub use transport::StdioSpawnOptions;
+pub use transport::{StdioEnvMode, StdioSpawnOptions};
 
 pub const MCP_CAPABILITIES_ARG: &str = "__uxc_mcp_capabilities";
 pub const MCP_CONTINUATION_ARG: &str = "__uxc_mcp_continuation";
