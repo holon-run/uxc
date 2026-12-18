@@ -1,0 +1,4 @@
+interface:
+  display_name: "Health Vietnam"
+  short_description: "Evidence-based health guides & calculators via Health Vietnam MCP"
+  default_prompt: "Use $healthvietnam-mcp-skill to search evidence-based health guides, check lab reference methodologies, and run WHO Asia-Pacific clinical calculators via Health Vietnam MCP."
