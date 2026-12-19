@@ -706,4 +706,31 @@ mod tests {
         assert_eq!(router.dropped_notifications(), 1);
         assert_eq!(cancels.load(Ordering::Relaxed), 0);
     }
+
+    #[tokio::test]
+    async fn a_final_response_racing_a_consumer_close_is_settled_once() {
+        let router = Arc::new(StreamRouter::default());
+
+        // The consumer closes first: the route is gone and the request was
+        // cancelled once. A final response that arrives afterwards is not
+        // swallowed as the end of the closed stream and cancels nothing more.
+        let (stream, cancels) = counting(&router, 9, 4);
+        stream.close();
+        assert_eq!(cancels.load(Ordering::Relaxed), 1);
+        assert!(!router.route_response(&response(9)));
+        assert_eq!(
+            router.route_notification(&notification(Some(json!(9)), EVENT)),
+            NotificationDisposition::Dropped
+        );
+        assert_eq!(cancels.load(Ordering::Relaxed), 1);
+
+        // The final response wins instead: it ends the stream once and a
+        // later close by the consumer has nothing left to cancel.
+        let (mut stream, cancels) = counting(&router, 10, 4);
+        assert!(router.route_response(&response(10)));
+        assert!(!router.route_response(&response(10)));
+        expect_end(&mut stream, |end| matches!(end, StreamEnd::Response(_))).await;
+        stream.close();
+        assert_eq!(cancels.load(Ordering::Relaxed), 0);
+    }
 }
