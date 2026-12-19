@@ -19,7 +19,10 @@ pub use events_contract::{
     RoutePredicateBranch, RoutePredicateMode, RoutePredicateOp, RoutePredicateTerm,
     VerifiedUpstreamIdentity, CONSUMPTION_META_KEY,
 };
-pub use events_stream::{EventStreamHandle, EventStreamMessage, StreamEventsParams};
+pub use events_stream::{
+    EventStream, EventStreamEndReason, EventStreamMessage, StreamEventsParams,
+    DEFAULT_EVENT_STREAM_BUFFER_CAPACITY,
+};
 
 use crate::auth_handle::HttpAuthHandle;
 use crate::error::TransportFailure;
@@ -440,9 +443,6 @@ pub struct McpClient {
     discovery: McpDiscovery,
     timeouts: McpTimeouts,
     usable: bool,
-    /// Open SEP-3415 `events/stream` push subscription, if any.
-    stream_state: Option<events_stream::StreamState>,
-    next_stream_token: u64,
 }
 
 impl McpClient {
@@ -537,9 +537,28 @@ impl McpClient {
             discovery,
             timeouts,
             usable: true,
-            stream_state: None,
-            next_stream_token: 0,
         })
+    }
+
+    /// Build a client over an already-connected stdio session. Tests use
+    /// this to drive the session from an in-process fake server.
+    #[cfg(test)]
+    pub(crate) fn from_stdio_for_test(transport: McpStdioClient, timeouts: McpTimeouts) -> Self {
+        let discovery = McpDiscovery::new(
+            transport.protocol_version(),
+            transport.server_info(),
+            transport
+                .server_capabilities()
+                .map(McpCapabilities::from_adapter)
+                .unwrap_or_default(),
+            transport.instructions(),
+        );
+        Self {
+            session: Session::Stdio(Box::new(transport)),
+            discovery,
+            timeouts,
+            usable: true,
+        }
     }
 
     /// Return the discovery snapshot without performing any RPC.

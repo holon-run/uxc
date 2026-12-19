@@ -18,6 +18,9 @@ pub mod oauth;
 pub mod pool;
 pub mod profile;
 pub mod stdio_client;
+mod stream_router;
+#[cfg(all(test, unix))]
+pub(crate) mod testing;
 pub mod transport;
 pub mod types;
 

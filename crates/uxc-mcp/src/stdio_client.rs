@@ -6,6 +6,7 @@ use super::transport::{
 };
 use super::types::*;
 use crate::error::{structured_error_from_anyhow, StructuredError};
+use crate::stream_router::RoutedStream;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
@@ -33,11 +34,6 @@ pub struct McpStdioClient {
     server_info: Option<ServerInfo>,
     instructions: Option<String>,
     subscription: Option<StdioLongLivedRequest>,
-    /// Live SEP-3415 `events/stream` long-lived request, if any.
-    // Only used by the event-stream methods above; see `start_event_stream`
-    // for the dead_code rationale in the bin target.
-    #[allow(dead_code)]
-    event_stream: Option<StdioLongLivedRequest>,
 }
 
 impl McpStdioClient {
@@ -200,7 +196,6 @@ impl McpStdioClient {
                         server_info,
                         instructions: discover.instructions,
                         subscription: None,
-                        event_stream: None,
                     });
                 }
                 Err(err) => tracing::debug!(
@@ -263,7 +258,51 @@ impl McpStdioClient {
             server_info: init_result.serverInfo,
             instructions: init_result.instructions,
             subscription: None,
-            event_stream: None,
+        })
+    }
+
+    /// Negotiate a modern session over an existing transport. Tests use
+    /// this to drive the transport from in-memory pipes.
+    #[cfg(test)]
+    pub(crate) async fn modern_over_transport(
+        mut transport: McpStdioTransport,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let context = McpProtocolContext {
+            era: McpProtocolEra::Modern,
+            version: MCP_MODERN_PROTOCOL_VERSION.to_string(),
+            client_capabilities: ClientCapabilities::default(),
+            server_capabilities: ServerCapabilities::default(),
+            client_info: ClientInfo {
+                name: env!("CARGO_PKG_NAME").to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                title: None,
+                description: None,
+                websiteUrl: None,
+                icons: None,
+            },
+            server_info: None,
+        };
+        let result = transport
+            .send_request_with_timeout(
+                "server/discover",
+                Some(context.modern_request_params(None)?),
+                timeout,
+            )
+            .await?;
+        let discover: DiscoverResult = serde_json::from_value(result)?;
+        let server_info = discover.server_info();
+        Ok(Self {
+            transport,
+            protocol_context: McpProtocolContext {
+                server_capabilities: discover.capabilities.clone(),
+                server_info: server_info.clone(),
+                ..context
+            },
+            server_capabilities: Some(discover.capabilities),
+            server_info,
+            instructions: discover.instructions,
+            subscription: None,
         })
     }
 
@@ -434,80 +473,35 @@ impl McpStdioClient {
         Ok(())
     }
 
-    /// Open a SEP-3415 `events/stream` push subscription. Notifications are
-    /// buffered in the shared notification queue and the final result is
-    /// delivered through [`Self::poll_event_stream_closed`]. Only one event
-    /// stream is tracked at a time; opening a new one cancels the previous.
-    // Only consumed by the embedded `uxc::mcp` events_stream module, which the
-    // CLI binary does not link; silence dead_code in the bin target.
-    #[allow(dead_code)]
-    pub async fn start_event_stream(
+    /// Open a SEP-3415 `events/stream` push subscription and return its
+    /// routed stream. Any number of streams may be open at once; each one
+    /// buffers its own notifications in a mailbox of `capacity` frames.
+    pub(crate) async fn start_event_stream(
         &mut self,
         params: JsonValue,
         capabilities: &JsonValue,
-    ) -> Result<RequestId> {
+        capacity: usize,
+    ) -> Result<RoutedStream> {
         if self.protocol_context.era != McpProtocolEra::Modern {
             bail!("events/stream requires modern MCP");
         }
         if !self.supports_events() {
             bail!("Server does not advertise the MCP events extension");
         }
-        self.cancel_event_stream("event stream replaced").await?;
         let params = self
             .protocol_context
             .modern_request_params_with_capabilities(Some(params), Some(capabilities))?;
-        let request = self
+        let (_request_id, stream) = self
             .transport
-            .start_long_lived_request("events/stream", Some(params))
+            .start_routed_request("events/stream", Some(params), capacity)
             .await?;
-        let request_id = request.request_id().clone();
-        self.event_stream = Some(request);
-        Ok(request_id)
+        Ok(stream)
     }
 
-    /// Poll the `events/stream` request for its final result. `Ok(Some(result))`
-    /// means the server closed the stream; `Ok(None)` means it is still open.
-    // See `start_event_stream` for the dead_code rationale.
-    #[allow(dead_code)]
-    pub fn poll_event_stream_closed(&mut self) -> Result<Option<JsonValue>> {
-        let Some(request) = self.event_stream.as_mut() else {
-            return Ok(None);
-        };
-        match McpStdioTransport::poll_long_lived_request(request) {
-            Ok(Some(result)) => {
-                self.event_stream = None;
-                Ok(Some(result))
-            }
-            Ok(None) => Ok(None),
-            Err(err) => {
-                self.event_stream = None;
-                Err(err)
-            }
-        }
-    }
-
-    /// Cancel the open `events/stream` subscription, if any, with
-    /// `notifications/cancelled` and release the local request state.
-    // See `start_event_stream` for the dead_code rationale.
-    #[allow(dead_code)]
-    pub async fn cancel_event_stream(&mut self, reason: &str) -> Result<()> {
-        let Some(request) = self.event_stream.take() else {
-            return Ok(());
-        };
-        let request_id = request.request_id().clone();
-        let cancel_result = self
-            .transport
-            .cancel_request(&request_id, Some(reason))
-            .await;
-        self.transport.forget_request(&request_id).await;
-        if let Err(err) = cancel_result {
-            tracing::debug!(
-                reason,
-                error = %err,
-                "Failed to send MCP event stream cancellation after local cleanup"
-            );
-        }
-        Ok(())
+    /// Events notifications dropped because their subscription id was
+    /// missing, unknown or already closed.
+    pub fn dropped_event_notifications(&self) -> u64 {
+        self.transport.dropped_event_notifications()
     }
 
     pub async fn lifecycle_contract(&mut self, timeout: Duration) -> Result<LifecycleContract> {

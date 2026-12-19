@@ -11,6 +11,9 @@ use crate::error::{
 use crate::http_client::build_resilient_http_client;
 use crate::oauth::parse_resource_metadata_from_www_authenticate;
 use crate::profile::{AuthHeader, AuthType, Profile};
+use crate::stream_router::{
+    NotificationDisposition, RoutedStream, StreamCancelHook, StreamEnd, StreamRouter,
+};
 use crate::types::*;
 use crate::ManagedCredentials;
 use anyhow::{bail, Context, Result};
@@ -21,7 +24,6 @@ use serde_json::{json, Value as JsonValue};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -30,6 +32,56 @@ const MAX_STREAM_BODY_BYTES: usize = 1024 * 1024;
 const MAX_BUFFERED_NOTIFICATIONS: usize = 64;
 const LEGACY_SSE_STREAM_TIMEOUT_SECS: u64 = 60 * 60 * 24;
 const LEGACY_SSE_RESPONSE_TIMEOUT_SECS: u64 = 30;
+
+/// Cancellation of one `events/stream` response reader.
+///
+/// A stream can be released before its reader is spawned: another thread may
+/// close the client, or a frame routed from a different response may overflow
+/// the mailbox between registration and spawn. A cancellation that arrives
+/// first is remembered and applied to the handle once it is published, so no
+/// reader is left waiting on a response nobody reads.
+#[derive(Default)]
+struct ReaderAbort(std::sync::Mutex<ReaderAbortState>);
+
+enum ReaderAbortState {
+    /// The reader is not spawned yet, or runs with this handle.
+    Running(Option<tokio::task::AbortHandle>),
+    /// Cancellation was requested; a handle published later is aborted at
+    /// once.
+    Cancelled,
+}
+
+impl Default for ReaderAbortState {
+    fn default() -> Self {
+        Self::Running(None)
+    }
+}
+
+impl ReaderAbort {
+    fn cancel(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let ReaderAbortState::Running(Some(handle)) =
+            std::mem::replace(&mut *state, ReaderAbortState::Cancelled)
+        {
+            handle.abort();
+        }
+    }
+
+    /// Hand over the handle of the spawned reader.
+    fn publish(&self, handle: tokio::task::AbortHandle) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &mut *state {
+            ReaderAbortState::Running(slot) => *slot = Some(handle),
+            ReaderAbortState::Cancelled => handle.abort(),
+        }
+    }
+}
 
 pub(crate) fn managed_credentials_are_usable(credentials: &ManagedCredentials) -> bool {
     credentials.token.as_deref().is_some_and(|s| !s.is_empty())
@@ -160,6 +212,8 @@ pub struct McpHttpTransport {
     event_stream_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     /// Terminal error from the current event stream reader, if any.
     event_stream_error: Arc<Mutex<Option<String>>>,
+    /// Open `events/stream` push subscriptions, routed by subscription id.
+    stream_router: Arc<StreamRouter>,
     /// JSON-RPC id of the active modern subscriptions/listen request.
     subscription_id: Arc<Mutex<Option<RequestId>>>,
 }
@@ -176,63 +230,6 @@ enum ToolHeaderValueType {
     String,
     Integer,
     Boolean,
-}
-
-/// One frame routed from a live SEP-3415 `events/stream` SSE response.
-#[derive(Debug, Clone)]
-pub enum HttpEventStreamFrame {
-    /// A `notifications/events/*` message that belongs to this subscription.
-    Notification(JsonRpcNotification),
-    /// The stream ended: the payload is the final `StreamEventsResult` when
-    /// the server sent one, or `None` when the response closed without it.
-    Closed(Option<JsonValue>),
-}
-
-/// Handle to an open `events/stream` push subscription.
-pub struct HttpEventStream {
-    request_id: RequestId,
-    rx: mpsc::UnboundedReceiver<HttpEventStreamFrame>,
-    task: JoinHandle<()>,
-}
-
-impl HttpEventStream {
-    /// JSON-RPC id of the underlying `events/stream` request.
-    pub fn request_id(&self) -> &RequestId {
-        &self.request_id
-    }
-
-    /// Wait for the next frame. `None` means the channel and the reader task
-    /// have both finished: the stream is over.
-    pub async fn recv(&mut self) -> Option<HttpEventStreamFrame> {
-        self.rx.recv().await
-    }
-
-    /// Cancel the subscription: abort the SSE reader, which drops the
-    /// response and closes the connection. Safe to call more than once.
-    pub fn abort(&self) {
-        self.task.abort();
-    }
-}
-
-/// Match a `notifications/events/*` params against the subscription id of its
-/// parent `events/stream` request. Servers may echo the id as a number or as
-/// the matching string.
-fn notification_subscription_id_matches(
-    params: Option<&JsonValue>,
-    request_id: &RequestId,
-) -> bool {
-    let Some(meta) = params
-        .and_then(|params| params.get("_meta"))
-        .and_then(|meta| meta.get("io.modelcontextprotocol/subscriptionId"))
-    else {
-        return false;
-    };
-    match request_id {
-        RequestId::Number(number) => {
-            meta.as_i64() == Some(*number) || meta.as_str() == Some(&number.to_string())
-        }
-        RequestId::String(string) => meta.as_str() == Some(string.as_str()),
-    }
 }
 
 #[derive(Debug)]
@@ -377,6 +374,7 @@ impl McpHttpTransport {
             notifications: Arc::new(Mutex::new(VecDeque::new())),
             event_stream_task: Arc::new(Mutex::new(None)),
             event_stream_error: Arc::new(Mutex::new(None)),
+            stream_router: Arc::new(StreamRouter::default()),
             subscription_id: Arc::new(Mutex::new(None)),
         })
     }
@@ -446,6 +444,8 @@ impl McpHttpTransport {
     }
 
     pub async fn close_embedded(&self) -> Result<()> {
+        // Every open push subscription ends with the session.
+        self.stream_router.disconnect_all();
         let Some(session) = self.session_id.lock().await.take() else {
             return Ok(());
         };
@@ -1153,85 +1153,79 @@ impl McpHttpTransport {
         }
     }
 
-    /// Read the SSE response of an `events/stream` POST, routing frames that
-    /// belong to this subscription to the caller and everything else to the
-    /// shared notification queue. The stream ends when the final JSON-RPC
-    /// response frame arrives or the response body closes.
+    /// Read the SSE response of an `events/stream` POST. Events
+    /// notifications are routed by subscription id to whichever open stream
+    /// owns them, so a frame carried by the wrong response still reaches its
+    /// own subscription and an unknown id is dropped. Other notifications go
+    /// to the shared queue. The reader stops once a
+    /// `notifications/events/terminated` ends its own subscription, when the
+    /// final JSON-RPC response frame arrives, or when the response body
+    /// closes.
     async fn run_event_stream_reader(
         mut response: reqwest::Response,
         request_id: RequestId,
-        tx: mpsc::UnboundedSender<HttpEventStreamFrame>,
+        router: Arc<StreamRouter>,
         notifications: Arc<Mutex<VecDeque<JsonRpcNotification>>>,
     ) {
         let mut buffer = String::new();
-        loop {
+        'read: loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
                     let chunk_str = String::from_utf8_lossy(&chunk);
                     if buffer.len() + chunk_str.len() > MAX_STREAM_BODY_BYTES {
-                        let _ = tx.send(HttpEventStreamFrame::Closed(None));
-                        return;
+                        break 'read;
                     }
                     buffer.push_str(&chunk_str);
-                    match LegacySseTransport::drain_sse_events(&mut buffer) {
-                        Ok(events) => {
-                            for event in events {
-                                if event.event_type != "message" {
-                                    continue;
-                                }
-                                let Ok(value) = serde_json::from_str::<JsonValue>(&event.data)
-                                else {
-                                    let _ = tx.send(HttpEventStreamFrame::Closed(None));
-                                    return;
-                                };
-                                if value.get("method").is_some() {
-                                    let Ok(notification) =
-                                        serde_json::from_value::<JsonRpcNotification>(value)
-                                    else {
-                                        let _ = tx.send(HttpEventStreamFrame::Closed(None));
-                                        return;
-                                    };
-                                    if notification_subscription_id_matches(
-                                        notification.params.as_ref(),
-                                        &request_id,
-                                    ) {
-                                        let _ = tx
-                                            .send(HttpEventStreamFrame::Notification(notification));
-                                    } else {
-                                        Self::push_notification(&notifications, notification).await;
-                                    }
-                                } else if value.get("id").is_some() {
-                                    let Ok(parsed) =
-                                        serde_json::from_value::<JsonRpcResponse>(value)
-                                    else {
-                                        let _ = tx.send(HttpEventStreamFrame::Closed(None));
-                                        return;
-                                    };
-                                    if parsed.id == request_id {
-                                        let _ = tx.send(HttpEventStreamFrame::Closed(Some(
-                                            parsed.result.unwrap_or(JsonValue::Null),
-                                        )));
-                                        return;
-                                    }
-                                }
-                            }
+                    let events = match LegacySseTransport::drain_sse_events(&mut buffer) {
+                        Ok(events) => events,
+                        Err(_) => break 'read,
+                    };
+                    for event in events {
+                        if event.event_type != "message" {
+                            continue;
                         }
-                        Err(_) => {
-                            let _ = tx.send(HttpEventStreamFrame::Closed(None));
-                            return;
+                        let Ok(value) = serde_json::from_str::<JsonValue>(&event.data) else {
+                            break 'read;
+                        };
+                        if value.get("method").is_some() {
+                            let Ok(notification) =
+                                serde_json::from_value::<JsonRpcNotification>(value)
+                            else {
+                                break 'read;
+                            };
+                            match router.route_notification(&notification) {
+                                NotificationDisposition::Unrelated => {
+                                    Self::push_notification(&notifications, notification).await;
+                                }
+                                // The server ended this response's own
+                                // subscription. Nothing else is routed to it,
+                                // so stop reading instead of waiting for a
+                                // final response the server may never send.
+                                NotificationDisposition::Terminated(ended)
+                                    if ended == request_id =>
+                                {
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        } else if value.get("id").is_some() {
+                            let Ok(parsed) = serde_json::from_value::<JsonRpcResponse>(value)
+                            else {
+                                break 'read;
+                            };
+                            if parsed.id == request_id {
+                                router.finish(&request_id, StreamEnd::Response(parsed));
+                                return;
+                            }
                         }
                     }
                 }
-                Ok(None) => {
-                    let _ = tx.send(HttpEventStreamFrame::Closed(None));
-                    return;
-                }
-                Err(_) => {
-                    let _ = tx.send(HttpEventStreamFrame::Closed(None));
-                    return;
-                }
+                Ok(None) => break 'read,
+                Err(_) => break 'read,
             }
         }
+        // The response ended without a final `events/stream` result.
+        router.finish(&request_id, StreamEnd::Disconnected);
     }
 
     fn summarize_body(body: &str) -> String {
@@ -2311,6 +2305,12 @@ impl McpHttpTransport {
         self.event_stream_error.lock().await.take()
     }
 
+    /// Events notifications dropped because their subscription id was
+    /// missing, unknown or already closed.
+    pub fn dropped_event_notifications(&self) -> u64 {
+        self.stream_router.dropped_notifications()
+    }
+
     pub async fn shutdown_event_stream(&self) {
         if let Some(task) = self.event_stream_task.lock().await.take() {
             task.abort();
@@ -2386,17 +2386,16 @@ impl McpHttpTransport {
     /// Open a long-lived SEP-3415 `events/stream` push subscription.
     ///
     /// The request is sent as a POST and the SSE response stream is read by a
-    /// background task. Frames whose subscription id matches this request are
-    /// delivered through [`HttpEventStream::recv`]; unrelated notifications
-    /// keep flowing into the shared notification queue. The stream ends when
-    /// the server sends the final `StreamEventsResult` frame or closes the
-    /// response. Cancel with [`HttpEventStream::abort`], which closes the
-    /// underlying response and releases the subscription.
-    pub async fn start_event_stream(
+    /// background task. Any number of streams may be open at once; each is
+    /// routed by its subscription id and buffered in its own mailbox of
+    /// `capacity` frames. The stream ends when the server sends the final
+    /// `StreamEventsResult` frame or closes the response.
+    pub(crate) async fn start_event_stream(
         &self,
         params: JsonValue,
         capabilities: &JsonValue,
-    ) -> Result<HttpEventStream> {
+        capacity: usize,
+    ) -> Result<RoutedStream> {
         if self.protocol_context.era != McpProtocolEra::Modern {
             bail!("events/stream requires modern MCP");
         }
@@ -2491,17 +2490,26 @@ impl McpHttpTransport {
             bail!("events/stream HTTP response must use text/event-stream");
         }
 
-        let (tx, rx) = mpsc::unbounded_channel();
+        // Register before the reader starts, so no frame can arrive for an
+        // unknown subscription id. The reader's abort handle is published
+        // right after the spawn; a cancellation that ran earlier is applied
+        // to it then, so no reader is left waiting on a released stream.
+        let reader_abort = Arc::new(ReaderAbort::default());
+        let cancel: StreamCancelHook = {
+            let reader_abort = Arc::clone(&reader_abort);
+            Arc::new(move || reader_abort.cancel())
+        };
+        let stream = self
+            .stream_router
+            .register(id.clone(), capacity, Some(cancel));
+        let router = Arc::clone(&self.stream_router);
         let notifications = self.notifications.clone();
         let reader_id = id.clone();
         let task = tokio::spawn(async move {
-            Self::run_event_stream_reader(response, reader_id, tx, notifications).await;
+            Self::run_event_stream_reader(response, reader_id, router, notifications).await;
         });
-        Ok(HttpEventStream {
-            request_id: id,
-            rx,
-            task,
-        })
+        reader_abort.publish(task.abort_handle());
+        Ok(stream)
     }
 
     pub async fn list_prompts_catalog(&self) -> Result<PromptsCatalog> {
@@ -2634,6 +2642,7 @@ impl McpHttpTransport {
 
 impl Drop for McpHttpTransport {
     fn drop(&mut self) {
+        self.stream_router.disconnect_all();
         if let Ok(mut guard) = self.event_stream_task.try_lock() {
             if let Some(handle) = guard.take() {
                 handle.abort();
@@ -3589,6 +3598,38 @@ mod tests {
         // share one crate-wide lock so env-touching test modules serialize.
         static LOCK: std::sync::OnceLock<StdMutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| StdMutex::new(()))
+    }
+
+    async fn settles_cancelled(task: JoinHandle<()>) -> bool {
+        // An aborted task settles at once; a running one would hit the bound.
+        matches!(
+            tokio::time::timeout(Duration::from_secs(5), task).await,
+            Ok(Err(err)) if err.is_cancelled()
+        )
+    }
+
+    #[tokio::test]
+    async fn a_reader_cancelled_before_its_handle_is_published_is_aborted_then() {
+        let abort = ReaderAbort::default();
+        // The stream was released while the reader was not spawned yet.
+        abort.cancel();
+        let task = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        abort.publish(task.abort_handle());
+        assert!(settles_cancelled(task).await);
+    }
+
+    #[tokio::test]
+    async fn a_published_reader_handle_is_aborted_by_a_later_cancellation() {
+        let abort = ReaderAbort::default();
+        let task = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        abort.publish(task.abort_handle());
+        abort.cancel();
+        abort.cancel();
+        assert!(settles_cancelled(task).await);
     }
 
     struct TestEnv {
