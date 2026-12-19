@@ -10,6 +10,12 @@
 //! Events notifications whose subscription id is missing, unknown or already
 //! closed are dropped and counted. They are never broadcast and never enter
 //! the shared notification queue.
+//!
+//! `notifications/events/terminated` ends its stream as soon as it is routed:
+//! the route is removed and its cancellation released under the route table
+//! lock, so the termination is delivered once, a later final response or late
+//! notification finds nothing to deliver to, and a consumer close has nothing
+//! left to cancel.
 
 use crate::types::{JsonRpcNotification, JsonRpcResponse, RequestId};
 use serde_json::Value;
@@ -22,6 +28,7 @@ use tokio::sync::{mpsc, watch};
 /// Subscription id key carried by `notifications/events/*` params.
 const SUBSCRIPTION_ID_KEY: &str = "io.modelcontextprotocol/subscriptionId";
 const EVENTS_METHOD_PREFIX: &str = "notifications/events/";
+const TERMINATED_METHOD: &str = "notifications/events/terminated";
 const HEARTBEAT_METHOD: &str = "notifications/events/heartbeat";
 
 /// Cancels one stream at its transport: `notifications/cancelled` on stdio,
@@ -55,6 +62,8 @@ impl CancelOnce {
 /// How a push subscription ended.
 #[derive(Debug, Clone)]
 pub(crate) enum StreamEnd {
+    /// The server sent `notifications/events/terminated`.
+    Terminated,
     /// The server sent the final `events/stream` response, successful or not.
     Response(JsonRpcResponse),
     /// The connection or the response ended without a final response, so the
@@ -75,10 +84,13 @@ pub(crate) enum StreamFrame {
 }
 
 /// What the shared reader did with one notification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NotificationDisposition {
     /// Delivered to, or dropped for, the stream that owns the subscription id.
     Routed,
+    /// A `notifications/events/terminated` that ended the stream owning the
+    /// request id. Nothing more is routed to it.
+    Terminated(RequestId),
     /// An events notification with a missing, unknown or closed subscription
     /// id. Dropped and counted.
     Dropped,
@@ -158,39 +170,50 @@ impl StreamRouter {
         if !notification.method.starts_with(EVENTS_METHOD_PREFIX) {
             return NotificationDisposition::Unrelated;
         }
-        let Some(request_id) = owner(notification.params.as_ref(), &self.routes()) else {
+        let mut routes = self.routes();
+        let Some(request_id) = owner(notification.params.as_ref(), &routes) else {
             self.count_dropped();
             return NotificationDisposition::Dropped;
         };
+        if notification.method == TERMINATED_METHOD {
+            // The server ended the subscription. Buffered frames are still
+            // delivered first; the termination itself becomes the end frame
+            // and is not mailbox data, so a full mailbox does not overflow.
+            return if Self::settle(&mut routes, &request_id, StreamEnd::Terminated) {
+                NotificationDisposition::Terminated(request_id)
+            } else {
+                self.count_dropped();
+                NotificationDisposition::Dropped
+            };
+        }
         // A heartbeat is a liveness hint, not data: when the mailbox is full
         // it is dropped so that a slow consumer does not fail the stream.
         let coalescible = notification.method == HEARTBEAT_METHOD;
-        let outcome = {
-            let routes = self.routes();
-            let Some(route) = routes.get(&request_id) else {
-                self.count_dropped();
-                return NotificationDisposition::Dropped;
-            };
-            match route
-                .frames
-                .try_send(StreamFrame::Event(notification.clone()))
-            {
-                Ok(()) => Outcome::Routed,
-                Err(mpsc::error::TrySendError::Full(_)) if coalescible => Outcome::Routed,
-                Err(mpsc::error::TrySendError::Full(_)) => Outcome::Overflow,
-                // The consumer already released the stream.
-                Err(mpsc::error::TrySendError::Closed(_)) => Outcome::Dropped,
+        let outcome = match routes.get(&request_id) {
+            None => Outcome::Dropped,
+            Some(route) => {
+                match route
+                    .frames
+                    .try_send(StreamFrame::Event(notification.clone()))
+                {
+                    Ok(()) => Outcome::Routed,
+                    Err(mpsc::error::TrySendError::Full(_)) if coalescible => Outcome::Routed,
+                    Err(mpsc::error::TrySendError::Full(_)) => Outcome::Overflow,
+                    // The consumer already released the stream.
+                    Err(mpsc::error::TrySendError::Closed(_)) => Outcome::Dropped,
+                }
             }
         };
+        // Settle while the route table is still locked, so the overflowed
+        // stream cannot be closed or finished in between.
+        if matches!(outcome, Outcome::Overflow) {
+            Self::settle(&mut routes, &request_id, StreamEnd::Overflow);
+        }
         match outcome {
-            Outcome::Routed => NotificationDisposition::Routed,
+            Outcome::Routed | Outcome::Overflow => NotificationDisposition::Routed,
             Outcome::Dropped => {
                 self.count_dropped();
                 NotificationDisposition::Dropped
-            }
-            Outcome::Overflow => {
-                self.finish(&request_id, StreamEnd::Overflow);
-                NotificationDisposition::Routed
             }
         }
     }
@@ -199,11 +222,11 @@ impl StreamRouter {
     /// when no stream owns the id, which leaves the response to the regular
     /// request path.
     pub fn route_response(&self, response: &JsonRpcResponse) -> bool {
-        if !self.routes().contains_key(&response.id) {
-            return false;
-        }
-        self.finish(&response.id, StreamEnd::Response(response.clone()));
-        true
+        Self::settle(
+            &mut self.routes(),
+            &response.id,
+            StreamEnd::Response(response.clone()),
+        )
     }
 
     /// End every open stream and cancel its transport resources. Used when
@@ -224,17 +247,33 @@ impl StreamRouter {
 
     /// End one registered stream with `end`. A no-op when no stream owns the id.
     pub fn finish(&self, request_id: &RequestId, end: StreamEnd) {
-        let Some(route) = self.routes().remove(request_id) else {
-            return;
+        Self::settle(&mut self.routes(), request_id, end);
+    }
+
+    /// End the stream that owns `request_id` and release its cancellation,
+    /// both under the locked route table `routes`. Returns `false` when no
+    /// stream owns the id. Because the caller keeps the table locked, a
+    /// concurrent close either wins and cancels the stream itself or finds
+    /// nothing left to do.
+    fn settle(
+        routes: &mut HashMap<RequestId, Route>,
+        request_id: &RequestId,
+        end: StreamEnd,
+    ) -> bool {
+        let Some(route) = routes.remove(request_id) else {
+            return false;
         };
         match &end {
             // The transport-level stream is still open; release it too.
             StreamEnd::Overflow => route.cancel.fire(),
             // The server already ended the request, so a later close by the
             // consumer must not cancel it.
-            StreamEnd::Response(_) | StreamEnd::Disconnected => route.cancel.disarm(),
+            StreamEnd::Terminated | StreamEnd::Response(_) | StreamEnd::Disconnected => {
+                route.cancel.disarm()
+            }
         }
         let _ = route.end.send(Some(end));
+        true
     }
 
     fn count_dropped(&self) {
@@ -312,7 +351,10 @@ impl RoutedStream {
     }
 
     fn detach(&mut self) {
-        self.router.routes().remove(&self.request_id);
+        // Remove and fire under one lock: a stream the server just ended is
+        // either cancelled here or was already released by `settle`.
+        let mut routes = self.router.routes();
+        routes.remove(&self.request_id);
         self.cancel.fire();
     }
 
@@ -605,5 +647,63 @@ mod tests {
             NotificationDisposition::Dropped
         );
         assert!(!router.route_response(&response(2)));
+    }
+
+    fn terminated(subscription: i64) -> JsonRpcNotification {
+        notification(Some(json!(subscription)), "notifications/events/terminated")
+    }
+
+    #[tokio::test]
+    async fn a_terminated_notification_ends_its_stream_once_without_cancelling() {
+        let router = Arc::new(StreamRouter::default());
+        let (mut stream, cancels) = counting(&router, 7, 1);
+        let (mut other, other_cancels) = counting(&router, 8, 4);
+        assert_eq!(
+            router.route_notification(&notification(Some(json!(7)), EVENT)),
+            NotificationDisposition::Routed
+        );
+
+        // The mailbox of one is full: a termination is not mailbox data.
+        assert_eq!(
+            router.route_notification(&terminated(7)),
+            NotificationDisposition::Terminated(RequestId::Number(7))
+        );
+        // Late traffic and the final response find no stream.
+        assert_eq!(
+            router.route_notification(&notification(Some(json!(7)), EVENT)),
+            NotificationDisposition::Dropped
+        );
+        assert!(!router.route_response(&response(7)));
+        assert_eq!(cancels.load(Ordering::Relaxed), 0);
+
+        // The frame buffered before the termination is delivered first.
+        assert_eq!(subscription_of(&mut stream).await, 7);
+        expect_end(&mut stream, |end| matches!(end, StreamEnd::Terminated)).await;
+        // Closing afterwards has nothing left to cancel.
+        stream.close();
+        assert_eq!(cancels.load(Ordering::Relaxed), 0);
+        assert_eq!(router.dropped_notifications(), 1);
+
+        // The other stream is unaffected.
+        assert_eq!(
+            router.route_notification(&notification(Some(json!(8)), EVENT)),
+            NotificationDisposition::Routed
+        );
+        assert_eq!(subscription_of(&mut other).await, 8);
+        expect_open(&mut other).await;
+        assert_eq!(other_cancels.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_terminated_notification_without_a_live_subscription_is_dropped() {
+        let router = Arc::new(StreamRouter::default());
+        let (_stream, cancels) = counting(&router, 7, 4);
+
+        assert_eq!(
+            router.route_notification(&terminated(9)),
+            NotificationDisposition::Dropped
+        );
+        assert_eq!(router.dropped_notifications(), 1);
+        assert_eq!(cancels.load(Ordering::Relaxed), 0);
     }
 }

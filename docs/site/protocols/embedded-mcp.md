@@ -149,10 +149,10 @@ calls, and other streams on the same client keep working while this one is
 idle, slow, or closed. The stream itself is long-lived: no request timeout
 applies to its lifetime, and heartbeats are the liveness signal.
 
-`recv` returns `Active`, then `Event`, `Heartbeat`, and per-occurrence `Error`
-messages in arrival order, including frames the server sent before the
-confirmation. All server-supplied fields are untrusted. The stream ends with
-exactly one final message:
+`recv` returns `Event`, `Heartbeat`, and per-occurrence `Error` messages in
+arrival order. Frames the server sent before the `Active` confirmation are
+delivered ahead of it. All server-supplied fields are untrusted. The stream
+ends with exactly one final message:
 
 - `Terminated`: the server ended the subscription normally, with
   `notifications/events/terminated` or a successful final response.
@@ -164,16 +164,20 @@ exactly one final message:
 
 Messages buffered before an end are delivered first, including when the client
 is closed or the connection drops, and `recv` returns `None` after the end.
+Closing or dropping the stream then sends nothing to the server. A
+`notifications/events/terminated` ends its stream as soon as it arrives:
+notifications sent later for that subscription are dropped, and a final
+response that follows is ignored.
 
 Any number of streams may be open on one client. The connection routes each
 `notifications/events/*` message by its subscription id into the owning
 stream's bounded mailbox, so a slow reader never blocks another stream or a
 request. `StreamEventsParams::with_buffer_capacity` sets the mailbox size (256
-frames by default). When the mailbox is full, heartbeats are dropped and any
-other frame ends that stream with `Overflow`. Events notifications whose
-subscription id is missing, unknown, or already closed are dropped and counted
-by `McpClient::dropped_event_notifications`; they never reach another stream
-or the shared notification queue.
+frames by default, never below 1). When the mailbox is full, heartbeats are
+dropped and any other frame ends that stream with `Overflow`. Events
+notifications whose subscription id is missing, unknown, or already closed are
+dropped and counted by `McpClient::dropped_event_notifications`; they never
+reach another stream or the shared notification queue.
 
 `EventStream::latest_cursor` reports the newest observed cursor so the caller
 can resume after an end by opening a new stream with

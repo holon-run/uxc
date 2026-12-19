@@ -14,10 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the cursor in `Some`.
 - **Rust API:** `McpClient::open_event_stream` returns an `EventStream` read
   through `EventStream::recv`, `latest_cursor`, and `close` without holding the
-  client. `EventStreamHandle`, `next_event_message`, and `close_event_stream`
-  are removed. One client can hold any number of concurrent `events/stream`
-  subscriptions: each is routed by subscription id into its own bounded
-  mailbox, cancels on its own, and reports why it ended (#517).
+  client. `EventStreamHandle`, `next_event_message`, `close_event_stream`, and
+  the `uxc_mcp::http_transport` types `HttpEventStream` and
+  `HttpEventStreamFrame` are removed. `StreamEventsParams` gains the
+  `buffer_capacity` field and `with_buffer_capacity`, so struct literals that
+  do not list the new field no longer compile. One client can hold any number
+  of concurrent `events/stream` subscriptions: each is routed by subscription
+  id into its own bounded mailbox, cancels on its own, and reports why it
+  ended (#517).
 
 ## [0.23.1] - 2026-11-23
 

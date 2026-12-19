@@ -33,6 +33,56 @@ const MAX_BUFFERED_NOTIFICATIONS: usize = 64;
 const LEGACY_SSE_STREAM_TIMEOUT_SECS: u64 = 60 * 60 * 24;
 const LEGACY_SSE_RESPONSE_TIMEOUT_SECS: u64 = 30;
 
+/// Cancellation of one `events/stream` response reader.
+///
+/// A stream can be released before its reader is spawned: another thread may
+/// close the client, or a frame routed from a different response may overflow
+/// the mailbox between registration and spawn. A cancellation that arrives
+/// first is remembered and applied to the handle once it is published, so no
+/// reader is left waiting on a response nobody reads.
+#[derive(Default)]
+struct ReaderAbort(std::sync::Mutex<ReaderAbortState>);
+
+enum ReaderAbortState {
+    /// The reader is not spawned yet, or runs with this handle.
+    Running(Option<tokio::task::AbortHandle>),
+    /// Cancellation was requested; a handle published later is aborted at
+    /// once.
+    Cancelled,
+}
+
+impl Default for ReaderAbortState {
+    fn default() -> Self {
+        Self::Running(None)
+    }
+}
+
+impl ReaderAbort {
+    fn cancel(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let ReaderAbortState::Running(Some(handle)) =
+            std::mem::replace(&mut *state, ReaderAbortState::Cancelled)
+        {
+            handle.abort();
+        }
+    }
+
+    /// Hand over the handle of the spawned reader.
+    fn publish(&self, handle: tokio::task::AbortHandle) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &mut *state {
+            ReaderAbortState::Running(slot) => *slot = Some(handle),
+            ReaderAbortState::Cancelled => handle.abort(),
+        }
+    }
+}
+
 pub(crate) fn managed_credentials_are_usable(credentials: &ManagedCredentials) -> bool {
     credentials.token.as_deref().is_some_and(|s| !s.is_empty())
         || matches!(
@@ -1107,8 +1157,10 @@ impl McpHttpTransport {
     /// notifications are routed by subscription id to whichever open stream
     /// owns them, so a frame carried by the wrong response still reaches its
     /// own subscription and an unknown id is dropped. Other notifications go
-    /// to the shared queue. The stream ends when the final JSON-RPC response
-    /// frame arrives or the response body closes.
+    /// to the shared queue. The reader stops once a
+    /// `notifications/events/terminated` ends its own subscription, when the
+    /// final JSON-RPC response frame arrives, or when the response body
+    /// closes.
     async fn run_event_stream_reader(
         mut response: reqwest::Response,
         request_id: RequestId,
@@ -1141,10 +1193,20 @@ impl McpHttpTransport {
                             else {
                                 break 'read;
                             };
-                            if router.route_notification(&notification)
-                                == NotificationDisposition::Unrelated
-                            {
-                                Self::push_notification(&notifications, notification).await;
+                            match router.route_notification(&notification) {
+                                NotificationDisposition::Unrelated => {
+                                    Self::push_notification(&notifications, notification).await;
+                                }
+                                // The server ended this response's own
+                                // subscription. Nothing else is routed to it,
+                                // so stop reading instead of waiting for a
+                                // final response the server may never send.
+                                NotificationDisposition::Terminated(ended)
+                                    if ended == request_id =>
+                                {
+                                    return;
+                                }
+                                _ => {}
                             }
                         } else if value.get("id").is_some() {
                             let Ok(parsed) = serde_json::from_value::<JsonRpcResponse>(value)
@@ -2430,18 +2492,12 @@ impl McpHttpTransport {
 
         // Register before the reader starts, so no frame can arrive for an
         // unknown subscription id. The reader's abort handle is published
-        // right after the spawn and invoked when the stream is closed.
-        let reader_abort: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>> =
-            Arc::new(std::sync::Mutex::new(None));
+        // right after the spawn; a cancellation that ran earlier is applied
+        // to it then, so no reader is left waiting on a released stream.
+        let reader_abort = Arc::new(ReaderAbort::default());
         let cancel: StreamCancelHook = {
             let reader_abort = Arc::clone(&reader_abort);
-            Arc::new(move || {
-                if let Ok(mut slot) = reader_abort.lock() {
-                    if let Some(handle) = slot.take() {
-                        handle.abort();
-                    }
-                }
-            })
+            Arc::new(move || reader_abort.cancel())
         };
         let stream = self
             .stream_router
@@ -2452,9 +2508,7 @@ impl McpHttpTransport {
         let task = tokio::spawn(async move {
             Self::run_event_stream_reader(response, reader_id, router, notifications).await;
         });
-        *reader_abort
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task.abort_handle());
+        reader_abort.publish(task.abort_handle());
         Ok(stream)
     }
 
@@ -3544,6 +3598,38 @@ mod tests {
         // share one crate-wide lock so env-touching test modules serialize.
         static LOCK: std::sync::OnceLock<StdMutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| StdMutex::new(()))
+    }
+
+    async fn settles_cancelled(task: JoinHandle<()>) -> bool {
+        // An aborted task settles at once; a running one would hit the bound.
+        matches!(
+            tokio::time::timeout(Duration::from_secs(5), task).await,
+            Ok(Err(err)) if err.is_cancelled()
+        )
+    }
+
+    #[tokio::test]
+    async fn a_reader_cancelled_before_its_handle_is_published_is_aborted_then() {
+        let abort = ReaderAbort::default();
+        // The stream was released while the reader was not spawned yet.
+        abort.cancel();
+        let task = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        abort.publish(task.abort_handle());
+        assert!(settles_cancelled(task).await);
+    }
+
+    #[tokio::test]
+    async fn a_published_reader_handle_is_aborted_by_a_later_cancellation() {
+        let abort = ReaderAbort::default();
+        let task = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        abort.publish(task.abort_handle());
+        abort.cancel();
+        abort.cancel();
+        assert!(settles_cancelled(task).await);
     }
 
     struct TestEnv {

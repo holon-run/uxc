@@ -26,7 +26,8 @@ pub struct StreamEventsParams {
     /// reported by [`EventStreamMessage::Active`].
     pub heartbeat_ms: Option<u64>,
     /// Client-side mailbox size in frames, or `None` for
-    /// [`DEFAULT_EVENT_STREAM_BUFFER_CAPACITY`]. Never sent to the server.
+    /// [`DEFAULT_EVENT_STREAM_BUFFER_CAPACITY`]. The minimum is 1. Never sent
+    /// to the server.
     pub buffer_capacity: Option<usize>,
 }
 
@@ -45,7 +46,8 @@ impl StreamEventsParams {
 
     /// Bound this subscription's mailbox to `capacity` frames. When the
     /// mailbox is full, heartbeats are dropped and any other frame ends the
-    /// stream with [`EventStreamEndReason::Overflow`].
+    /// stream with [`EventStreamEndReason::Overflow`]. A capacity below 1
+    /// holds one frame.
     pub fn with_buffer_capacity(mut self, capacity: usize) -> Self {
         self.buffer_capacity = Some(capacity);
         self
@@ -121,6 +123,9 @@ pub enum EventStreamEndReason {
 /// working while this one is idle, slow, or closed.
 ///
 /// Dropping the stream cancels the subscription, as does [`EventStream::close`].
+/// After [`EventStreamMessage::Terminated`] or
+/// [`EventStreamMessage::Ended`] was read, `recv` returns `None` and closing
+/// or dropping the stream sends nothing to the server.
 #[derive(Debug)]
 pub struct EventStream {
     stream: RoutedStream,
@@ -147,6 +152,12 @@ impl EventStream {
                 Some(StreamFrame::Event(notification)) => {
                     if let Some(message) = decode_event_notification(&notification) {
                         self.observe(&message);
+                        // The router ends the stream on a termination before
+                        // it reaches this frame; `done` keeps the contract
+                        // even if one arrives here.
+                        if matches!(message, EventStreamMessage::Terminated) {
+                            self.done = true;
+                        }
                         return Some(message);
                     }
                 }
@@ -327,6 +338,7 @@ fn end_to_error(reason: &EventStreamEndReason) -> McpError {
 
 fn ended_message(end: &StreamEnd) -> EventStreamMessage {
     match end {
+        StreamEnd::Terminated => EventStreamMessage::Terminated,
         StreamEnd::Response(response) => match &response.error {
             None => EventStreamMessage::Terminated,
             Some(error) => EventStreamMessage::Ended {
@@ -502,6 +514,10 @@ mod tests {
         let ok = serde_json::from_value(json!({"jsonrpc": "2.0", "id": 4, "result": {}})).unwrap();
         assert!(matches!(
             ended_message(&StreamEnd::Response(ok)),
+            EventStreamMessage::Terminated
+        ));
+        assert!(matches!(
+            ended_message(&StreamEnd::Terminated),
             EventStreamMessage::Terminated
         ));
         assert_eq!(

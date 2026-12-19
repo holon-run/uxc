@@ -173,6 +173,13 @@ impl Fixture {
     /// Send one JSON-RPC message as an SSE frame on the response of
     /// `live:<name>`. Returns `false` once the client released the response.
     async fn live_frame(&self, name: &str, message: &Value) -> bool {
+        self.live_frames(name, std::slice::from_ref(message)).await
+    }
+
+    /// Send JSON-RPC messages as SSE frames of one write on the response of
+    /// `live:<name>`, so the client routes them back to back. Returns `false`
+    /// once the client released the response.
+    async fn live_frames(&self, name: &str, messages: &[Value]) -> bool {
         let sender = tokio::time::timeout(WAIT, async {
             loop {
                 if let Some(sender) = self.live.lock().unwrap().get(name).cloned() {
@@ -183,9 +190,12 @@ impl Fixture {
         })
         .await
         .expect("the client never opened the stream");
-        let frame = format!("event: message\ndata: {message}\n\n");
+        let frames: String = messages
+            .iter()
+            .map(|message| format!("event: message\ndata: {message}\n\n"))
+            .collect();
         let mut sender = sender.lock().await;
-        sender.send_data(Bytes::from(frame)).await.is_ok()
+        sender.send_data(Bytes::from(frames)).await.is_ok()
     }
 
     /// Send a `notifications/events/*` message for `subscription` on the
@@ -195,14 +205,30 @@ impl Fixture {
         name: &str,
         subscription: &Value,
         method: &str,
-        mut params: Value,
+        params: Value,
     ) -> bool {
-        params["_meta"] = json!({"io.modelcontextprotocol/subscriptionId": subscription});
-        self.live_frame(
-            name,
-            &json!({"jsonrpc": "2.0", "method": method, "params": params}),
-        )
-        .await
+        self.live_notify_each(name, subscription, method, &[params])
+            .await
+    }
+
+    /// Send the same `notifications/events/*` method for `subscription` once
+    /// per item of `params`, in one write.
+    async fn live_notify_each(
+        &self,
+        name: &str,
+        subscription: &Value,
+        method: &str,
+        params: &[Value],
+    ) -> bool {
+        let messages: Vec<Value> = params
+            .iter()
+            .map(|params| {
+                let mut params = params.clone();
+                params["_meta"] = json!({"io.modelcontextprotocol/subscriptionId": subscription});
+                json!({"jsonrpc": "2.0", "method": method, "params": params})
+            })
+            .collect();
+        self.live_frames(name, &messages).await
     }
 
     /// End the response of `live:<name>` without a final result.
@@ -533,22 +559,33 @@ fn event_params(id: &str) -> Value {
 
 /// Open `live:<name>` and confirm it from the test-driven response.
 async fn open_live(client: &mut McpClient, fixture: &Fixture, name: &str) -> EventStream {
-    let (stream, ()) = tokio::join!(
-        client.open_event_stream(StreamEventsParams::new(format!("live:{name}"))),
-        async {
-            let id = fixture.subscription(name).await;
-            assert!(
-                fixture
-                    .live_notify(
-                        name,
-                        &id,
-                        "notifications/events/active",
-                        json!({"heartbeatMs": 50})
-                    )
-                    .await
-            );
-        }
-    );
+    open_live_buffered(client, fixture, name, None).await
+}
+
+/// Open `live:<name>` with a mailbox of `capacity` frames, or the default.
+async fn open_live_buffered(
+    client: &mut McpClient,
+    fixture: &Fixture,
+    name: &str,
+    capacity: Option<usize>,
+) -> EventStream {
+    let mut params = StreamEventsParams::new(format!("live:{name}"));
+    if let Some(capacity) = capacity {
+        params = params.with_buffer_capacity(capacity);
+    }
+    let (stream, ()) = tokio::join!(client.open_event_stream(params), async {
+        let id = fixture.subscription(name).await;
+        assert!(
+            fixture
+                .live_notify(
+                    name,
+                    &id,
+                    "notifications/events/active",
+                    json!({"heartbeatMs": 50})
+                )
+                .await
+        );
+    });
     let mut stream = stream.expect("opening the stream failed");
     assert!(
         matches!(
@@ -1097,6 +1134,111 @@ async fn live_event_streams_on_one_client_route_by_subscription_and_cancel_alone
         Some(EventStreamMessage::Terminated)
     ));
     assert!(recv(&mut second).await.is_none());
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_terminated_notification_ends_only_its_own_stream_and_releases_its_response() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        events: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    let mut first = open_live(&mut client, &fixture, "first").await;
+    let mut second = open_live(&mut client, &fixture, "second").await;
+    let (first_id, second_id) = (
+        fixture.subscription("first").await,
+        fixture.subscription("second").await,
+    );
+
+    // The frame buffered before the termination is delivered first.
+    assert!(
+        fixture
+            .live_notify("first", &first_id, EVENT, event_params("a-1"))
+            .await
+    );
+    assert!(
+        fixture
+            .live_notify(
+                "first",
+                &first_id,
+                "notifications/events/terminated",
+                json!({})
+            )
+            .await
+    );
+    recv_event(&mut first, "a-1").await;
+    assert!(matches!(
+        recv(&mut first).await,
+        Some(EventStreamMessage::Terminated)
+    ));
+    assert!(recv(&mut first).await.is_none());
+
+    // The reader stopped at the termination instead of waiting for a final
+    // result, so the response is released without a cancellation.
+    expect_released(&fixture, "first").await;
+    first.close();
+
+    // The other stream keeps working until its own close.
+    assert!(
+        fixture
+            .live_notify("second", &second_id, EVENT, event_params("b-1"))
+            .await
+    );
+    recv_event(&mut second, "b-1").await;
+    second.close();
+    expect_released(&fixture, "second").await;
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_stream_overflows_on_its_own_and_releases_its_response() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        events: true,
+        ..Behavior::default()
+    });
+    let mut client = connect(&fixture).await;
+    let mut slow = open_live_buffered(&mut client, &fixture, "slow", Some(1)).await;
+    let mut other = open_live(&mut client, &fixture, "other").await;
+    let (slow_id, other_id) = (
+        fixture.subscription("slow").await,
+        fixture.subscription("other").await,
+    );
+
+    // Nobody reads `slow`: the second event overflows its mailbox of one.
+    // Both arrive in one write, so the client routes them back to back. Read
+    // in between, `s-1` would leave room for `s-2`: a consumer that keeps up
+    // does not overflow.
+    assert!(
+        fixture
+            .live_notify_each(
+                "slow",
+                &slow_id,
+                EVENT,
+                &[event_params("s-1"), event_params("s-2")]
+            )
+            .await
+    );
+    assert!(
+        fixture
+            .live_notify("other", &other_id, EVENT, event_params("o-1"))
+            .await
+    );
+
+    recv_event(&mut slow, "s-1").await;
+    assert_eq!(
+        end_reason(recv(&mut slow).await),
+        EventStreamEndReason::Overflow
+    );
+    assert!(recv(&mut slow).await.is_none());
+    // The overflow released only the overflowed response.
+    expect_released(&fixture, "slow").await;
+    recv_event(&mut other, "o-1").await;
+    assert_eq!(client.dropped_event_notifications(), 0);
+
+    other.close();
     client.close().await.unwrap();
 }
 

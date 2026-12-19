@@ -472,3 +472,90 @@ async fn closing_cancels_a_live_stream_once_and_an_ended_stream_not_at_all() {
 
     client.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_terminated_notification_ends_the_stream_once_without_cancelling() {
+    let (mut client, server) = FakeStdioServer::connect(timeouts()).await.unwrap();
+    let (mut a, a_id) = open(&mut client, &server, "a", None).await;
+    let (mut b, b_id) = open(&mut client, &server, "b", None).await;
+    recv_active(&mut a).await;
+    recv_active(&mut b).await;
+
+    // A frame buffered before the termination is delivered first.
+    server.event(a_id, "a-1");
+    server.notify(a_id, "notifications/events/terminated", json!({}));
+    // Whatever the server sends for A afterwards finds no stream: neither
+    // late notifications nor the final response.
+    server.event(a_id, "a-late");
+    server.respond(a_id, json!({}));
+    server.event(b_id, "b-1");
+
+    recv_event(&mut a, "a-1").await;
+    assert!(matches!(
+        recv(&mut a).await,
+        Some(EventStreamMessage::Terminated)
+    ));
+    assert!(recv(&mut a).await.is_none());
+    recv_event(&mut b, "b-1").await;
+    assert_eq!(client.dropped_event_notifications(), 1);
+
+    // Closing after the termination has nothing left to cancel.
+    a.close();
+    expect_no_request(&server).await;
+    b.close();
+    let cancel = server.next_request().await;
+    assert_eq!(cancel["method"], "notifications/cancelled");
+    assert_eq!(cancel["params"]["requestId"], b_id);
+
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_terminated_notification_is_not_mailbox_data_and_never_overflows() {
+    let (mut client, server) = FakeStdioServer::connect(timeouts()).await.unwrap();
+    let (mut stream, id) = open(&mut client, &server, "a", Some(1)).await;
+    recv_active(&mut stream).await;
+
+    // Nobody reads: the mailbox of one is full when the termination arrives.
+    server.event(id, "a-1");
+    server.notify(id, "notifications/events/terminated", json!({}));
+    recv_event(&mut stream, "a-1").await;
+    assert!(matches!(
+        recv(&mut stream).await,
+        Some(EventStreamMessage::Terminated)
+    ));
+    assert!(recv(&mut stream).await.is_none());
+    expect_no_request(&server).await;
+
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_termination_before_the_confirmation_fails_the_open_without_cancelling() {
+    let (mut client, server) = FakeStdioServer::connect(timeouts()).await.unwrap();
+
+    let error = tokio::time::timeout(WAIT, async {
+        tokio::join!(client.open_event_stream(params("gone", None)), async {
+            let request_id = stream_request(&server, "gone").await;
+            server.event(request_id, "early");
+            server.notify(request_id, "notifications/events/terminated", json!({}));
+        })
+    })
+    .await
+    .expect("opening the stream hung")
+    .0
+    .expect_err("the server terminated the subscription before confirming it");
+    // The subscription closed within the budget; this is neither a timeout
+    // nor a disconnect.
+    assert_eq!(
+        error,
+        McpError::Protocol {
+            json_rpc_code: None
+        }
+    );
+    assert!(client.is_usable());
+    // The server already ended the request: nothing is cancelled.
+    expect_no_request(&server).await;
+
+    client.close().await.unwrap();
+}
