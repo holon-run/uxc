@@ -1,6 +1,7 @@
 //! MCP stdio transport for communicating with MCP server processes
 
 use crate::error::structured_error_from_jsonrpc_error;
+use crate::stream_router::{NotificationDisposition, RoutedStream, StreamCancelHook, StreamRouter};
 use crate::types::*;
 #[cfg(test)]
 use anyhow::bail;
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use std::{path::PathBuf, str::FromStr};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex, Notify};
 
@@ -373,6 +374,8 @@ pub struct McpStdioTransport {
     >,
     /// Buffered server notifications received outside the request/response flow.
     notifications: Arc<Mutex<VecDeque<JsonRpcNotification>>>,
+    /// Open `events/stream` push subscriptions, routed by subscription id.
+    stream_router: Arc<StreamRouter>,
     /// Recent child stderr lines for surfacing startup failures.
     stderr_lines: Arc<Mutex<VecDeque<String>>>,
     stderr_diagnostics: StderrDiagnostics,
@@ -392,7 +395,8 @@ impl std::fmt::Debug for McpStdioTransport {
             .field("next_id", &self.next_id)
             .field("request_tx_open", &self.request_tx.is_some())
             .field("response_channels", &self.response_channels)
-            .field("notifications", &self.notifications);
+            .field("notifications", &self.notifications)
+            .field("stream_router", &self.stream_router);
         if matches!(self.stderr_diagnostics, StderrDiagnostics::Legacy) {
             debug.field("stderr_lines", &self.stderr_lines);
         }
@@ -478,7 +482,27 @@ impl McpStdioTransport {
             stdout,
             stderr,
         } = executor.spawn(command, args, &options).await?;
+        Ok(Self::with_streams(
+            child,
+            Box::new(stdin),
+            Box::new(stdout),
+            Box::new(stderr),
+            executor,
+            stderr_diagnostics,
+        ))
+    }
 
+    /// Build a transport over already-acquired process streams. Tests use
+    /// this to drive the reader loop from in-memory pipes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_streams(
+        child: tokio::process::Child,
+        stdin: Box<dyn AsyncWrite + Unpin + Send>,
+        stdout: Box<dyn AsyncRead + Unpin + Send>,
+        stderr: Box<dyn AsyncRead + Unpin + Send>,
+        _executor: Arc<dyn StdioProcessExecutor>,
+        stderr_diagnostics: StderrDiagnostics,
+    ) -> Self {
         // Create channels for sending requests
         let (request_tx, mut request_rx) = mpsc::unbounded_channel::<OutboundMessage>();
 
@@ -488,6 +512,7 @@ impl McpStdioTransport {
             tokio::sync::oneshot::Sender<JsonRpcResponse>,
         >::new()));
         let notifications = Arc::new(Mutex::new(VecDeque::<JsonRpcNotification>::new()));
+        let stream_router = Arc::new(StreamRouter::default());
         let stderr_lines = Arc::new(Mutex::new(VecDeque::<String>::new()));
         let stderr_eof = Arc::new(Notify::new());
         let stderr_drained = Arc::new(AtomicBool::new(false));
@@ -530,6 +555,7 @@ impl McpStdioTransport {
         // Spawn a task to read responses from stdout
         let response_channels_clone = response_channels.clone();
         let notifications_clone = notifications.clone();
+        let stream_router_clone = Arc::clone(&stream_router);
         tokio::spawn(async move {
             let reader = BufReader::new(stdout);
             let mut lines = reader.lines();
@@ -548,12 +574,20 @@ impl McpStdioTransport {
                     match parse_jsonrpc_message(&json_str) {
                         Ok(ParsedJsonRpcMessage::Response(response)) => {
                             let id = response.id.clone();
+                            if stream_router_clone.route_response(&response) {
+                                continue;
+                            }
                             let mut channels = response_channels_clone.lock().await;
                             if let Some(tx) = channels.remove(&id) {
                                 let _ = tx.send(response);
                             }
                         }
                         Ok(ParsedJsonRpcMessage::Notification(notification)) => {
+                            if stream_router_clone.route_notification(&notification)
+                                != NotificationDisposition::Unrelated
+                            {
+                                continue;
+                            }
                             let mut queue = notifications_clone.lock().await;
                             if queue.len() >= MAX_BUFFERED_NOTIFICATIONS {
                                 let dropped = queue.pop_front();
@@ -573,6 +607,9 @@ impl McpStdioTransport {
                     }
                 }
             }
+            // EOF or a read error ends the connection: every open stream
+            // ends with it and no reader is left waiting.
+            stream_router_clone.disconnect_all();
         });
 
         let stderr_lines_clone = stderr_lines.clone();
@@ -611,18 +648,19 @@ impl McpStdioTransport {
             stderr_eof_clone.notify_waiters();
         });
 
-        Ok(Self {
+        Self {
             child,
             next_id,
             request_tx: Some(request_tx),
             response_channels,
             notifications,
+            stream_router,
             stderr_lines,
             stderr_diagnostics,
             stderr_eof,
             stderr_drained,
-            _executor: executor,
-        })
+            _executor,
+        }
     }
 
     pub fn child_id(&self) -> Option<u32> {
@@ -662,6 +700,8 @@ impl McpStdioTransport {
 
     pub async fn kill_and_wait(&mut self, timeout: Duration) -> Result<()> {
         self.request_tx.take();
+
+        self.stream_router.disconnect_all();
 
         match tokio::time::timeout(timeout, self.child.wait()).await {
             Ok(status) => {
@@ -801,6 +841,92 @@ impl McpStdioTransport {
             response_rx,
             stderr_diagnostics: self.stderr_diagnostics,
         })
+    }
+
+    /// Send a long-lived request whose final response and
+    /// `notifications/events/*` traffic are routed to a dedicated stream. The
+    /// route is registered before the request is written, so notifications
+    /// that arrive early are queued for the returned stream.
+    pub(crate) async fn start_routed_request(
+        &mut self,
+        method: &str,
+        params: Option<JsonValue>,
+        capacity: usize,
+    ) -> Result<(RequestId, RoutedStream)> {
+        let id = {
+            let mut id_guard = self.next_id.lock().await;
+            let id = *id_guard;
+            *id_guard += 1;
+            RequestId::Number(id)
+        };
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: id.clone(),
+            method: method.to_string(),
+            params,
+        };
+        let request_json = serde_json::to_string(&request)?;
+        tracing::debug!("Sending request: {}", request_json);
+        let request_tx = self.request_tx.as_ref().cloned().ok_or_else(|| {
+            crate::error::TransportFailure::StdioDisconnected("Request channel closed".into())
+        })?;
+        let stream = self.register_stream(id.clone(), capacity, request_tx.clone());
+        if request_tx
+            .send(OutboundMessage {
+                request_id: Some(id.clone()),
+                message: request_json,
+            })
+            .is_err()
+        {
+            stream.close();
+            return Err(crate::error::TransportFailure::StdioDisconnected(
+                "Request channel closed".into(),
+            )
+            .into());
+        }
+        Ok((id, stream))
+    }
+
+    /// Register a stream whose cancellation queues `notifications/cancelled`
+    /// for `request_id` on the writer task.
+    fn register_stream(
+        &self,
+        request_id: RequestId,
+        capacity: usize,
+        request_tx: mpsc::UnboundedSender<OutboundMessage>,
+    ) -> RoutedStream {
+        let mut params = serde_json::Map::new();
+        params.insert(
+            "requestId".to_string(),
+            serde_json::to_value(&request_id).unwrap_or(JsonValue::Null),
+        );
+        params.insert(
+            "reason".to_string(),
+            JsonValue::String("client closed event stream".to_string()),
+        );
+        let cancel_message = serde_json::to_string(&JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "notifications/cancelled".to_string(),
+            params: Some(JsonValue::Object(params)),
+        })
+        .unwrap_or_default();
+        let hook: StreamCancelHook = Arc::new(move || {
+            if cancel_message.is_empty() {
+                return;
+            }
+            let _ = request_tx.send(OutboundMessage {
+                request_id: None,
+                message: cancel_message.clone(),
+            });
+        });
+        self.stream_router
+            .register(request_id, capacity, Some(hook))
+    }
+
+    /// Events notifications dropped because their subscription id was
+    /// missing, unknown or already closed.
+    pub fn dropped_event_notifications(&self) -> u64 {
+        self.stream_router.dropped_notifications()
     }
 
     pub fn poll_long_lived_request(
@@ -989,6 +1115,7 @@ impl McpStdioTransport {
 
 impl Drop for McpStdioTransport {
     fn drop(&mut self) {
+        self.stream_router.disconnect_all();
         self.start_kill();
     }
 }

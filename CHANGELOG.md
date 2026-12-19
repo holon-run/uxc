@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   null checkpoints are `None`; strings (including `""`) are preserved in
   `Some`. Use the returned option directly where callers previously wrapped
   the cursor in `Some`.
+- **Rust API:** `McpClient::open_event_stream` returns an `EventStream` read
+  through `EventStream::recv`, `latest_cursor`, and `close` without holding the
+  client. `EventStreamHandle`, `next_event_message`, and `close_event_stream`
+  are removed. One client can hold any number of concurrent `events/stream`
+  subscriptions: each is routed by subscription id into its own bounded
+  mailbox, cancels on its own, and reports why it ended (#517).
 
 ## [0.23.1] - 2026-11-23
 

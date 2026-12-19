@@ -4,8 +4,8 @@
 pub use uxc_mcp::{
     CollectEventsParams, CollectEventsResult, CollectedEvent, CredentialError, CredentialProvider,
     EventConsumptionDeclaration, EventConsumptionError, EventConsumptionMode, EventDescriptor,
-    EventGapKind, EventInboxHints, EventInboxLifecycle, EventItem, EventRecoveryMode,
-    EventStreamGap, EventStreamHandle, EventStreamMessage, EventWakeClass, ListEventsParams,
+    EventGapKind, EventInboxHints, EventInboxLifecycle, EventItem, EventRecoveryMode, EventStream,
+    EventStreamEndReason, EventStreamGap, EventStreamMessage, EventWakeClass, ListEventsParams,
     ListEventsResult, ManagedCredentials, McpCallToolResult, McpCapabilities, McpDiscovery,
     McpError, McpRemoteErrorScope, McpRemoteFailure, McpServerInfo, McpSessionPolicy,
     McpSessionPool, McpSessionSnapshot, McpStructuredRemoteError, McpTimeouts, McpTool,
@@ -13,6 +13,7 @@ pub use uxc_mcp::{
     ResolvedEventConsumption, ResolvedEventStream, RoutePredicate, RoutePredicateBranch,
     RoutePredicateMode, RoutePredicateOp, RoutePredicateTerm, StdioEnvMode, StreamEventsParams,
     VerifiedUpstreamIdentity, CLEAN_ENV_BASE_ALLOWLIST, CONSUMPTION_META_KEY,
+    DEFAULT_EVENT_STREAM_BUFFER_CAPACITY,
 };
 
 use serde_json::Value;
@@ -204,25 +205,19 @@ impl McpClient {
         self.0.collect_events_once(params).await
     }
 
-    /// Open a push subscription.
+    /// Open a push subscription. Read it with `EventStream::recv` without
+    /// holding the client; drop it or call `EventStream::close` to cancel.
     pub async fn open_event_stream(
         &mut self,
         params: StreamEventsParams,
-    ) -> Result<EventStreamHandle, McpError> {
+    ) -> Result<EventStream, McpError> {
         self.0.open_event_stream(params).await
     }
 
-    /// Wait for the next stream message, or return `None` after termination.
-    pub async fn next_event_message(
-        &mut self,
-        handle: &mut EventStreamHandle,
-    ) -> Option<EventStreamMessage> {
-        self.0.next_event_message(handle).await
-    }
-
-    /// Cancel a push subscription.
-    pub async fn close_event_stream(&mut self, handle: EventStreamHandle) -> Result<(), McpError> {
-        self.0.close_event_stream(handle).await
+    /// Events notifications dropped on this connection because their
+    /// subscription id was missing, unknown or already closed.
+    pub fn dropped_event_notifications(&self) -> u64 {
+        self.0.dropped_event_notifications()
     }
 
     /// Explicitly clean up the session.

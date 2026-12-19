@@ -2,16 +2,14 @@
 
 use super::events::EventItem;
 use super::{McpClient, McpError, Session};
-use crate::http_transport::{HttpEventStream, HttpEventStreamFrame};
-use crate::types::{
-    events_client_capabilities as client_capabilities, JsonRpcNotification, RequestId,
-};
+use crate::error::McpRemoteFailure;
+use crate::stream_router::{RoutedStream, StreamEnd, StreamFrame};
+use crate::types::{events_client_capabilities as client_capabilities, JsonRpcNotification};
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
-use std::time::Duration;
 
-/// How long the stdio notification loop sleeps between polls.
-const STDIO_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Default number of frames buffered for one open push subscription.
+pub const DEFAULT_EVENT_STREAM_BUFFER_CAPACITY: usize = 256;
 
 /// Parameters for opening one push subscription.
 #[derive(Debug, Clone)]
@@ -27,6 +25,9 @@ pub struct StreamEventsParams {
     /// Suggested heartbeat interval in milliseconds; the server's grant is
     /// reported by [`EventStreamMessage::Active`].
     pub heartbeat_ms: Option<u64>,
+    /// Client-side mailbox size in frames, or `None` for
+    /// [`DEFAULT_EVENT_STREAM_BUFFER_CAPACITY`]. Never sent to the server.
+    pub buffer_capacity: Option<usize>,
 }
 
 impl StreamEventsParams {
@@ -38,7 +39,16 @@ impl StreamEventsParams {
             cursor: None,
             max_age_ms: None,
             heartbeat_ms: None,
+            buffer_capacity: None,
         }
+    }
+
+    /// Bound this subscription's mailbox to `capacity` frames. When the
+    /// mailbox is full, heartbeats are dropped and any other frame ends the
+    /// stream with [`EventStreamEndReason::Overflow`].
+    pub fn with_buffer_capacity(mut self, capacity: usize) -> Self {
+        self.buffer_capacity = Some(capacity);
+        self
     }
 }
 
@@ -73,35 +83,112 @@ pub enum EventStreamMessage {
         /// Optional untrusted error data.
         data: Option<Value>,
     },
-    /// The server ended the subscription.
+    /// The server ended the subscription: `notifications/events/terminated`
+    /// or the final `events/stream` response.
     Terminated,
+    /// The subscription ended without a normal server termination. Frames
+    /// buffered before the end are delivered first.
+    Ended {
+        /// Why the subscription ended.
+        reason: EventStreamEndReason,
+    },
 }
 
-/// Opaque token for one open push subscription. Pass it back to
-/// [`McpClient::next_event_message`] and [`McpClient::close_event_stream`].
+/// Why a push subscription ended without a server termination.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum EventStreamEndReason {
+    /// The connection or the response ended without a final
+    /// `events/stream` result, so the server-side subscription state is
+    /// unknown.
+    Disconnected,
+    /// The reader fell behind: the bounded mailbox overflowed and events
+    /// were lost.
+    Overflow,
+    /// The server ended the subscription with a JSON-RPC error response.
+    Rejected {
+        /// JSON-RPC error code.
+        code: i64,
+        /// Untrusted error message.
+        message: String,
+        /// Optional untrusted error data.
+        data: Option<Value>,
+    },
+}
+
+/// One open push subscription. Read it with [`EventStream::recv`] without
+/// holding the client; other streams and requests on the same connection keep
+/// working while this one is idle, slow, or closed.
+///
+/// Dropping the stream cancels the subscription, as does [`EventStream::close`].
 #[derive(Debug)]
-pub struct EventStreamHandle {
-    id: u64,
-    /// Latest observed cursor; use it to resume after a disconnect.
+pub struct EventStream {
+    stream: RoutedStream,
+    /// Frames observed while waiting for the active confirmation.
+    prefetch: VecDeque<EventStreamMessage>,
+    /// Latest cursor delivered on this stream; use it to resume after a
+    /// disconnect.
     cursor: Option<String>,
+    done: bool,
 }
 
-impl EventStreamHandle {
-    /// Latest cursor observed on this stream, for reconnection. `None` when
+impl EventStream {
+    /// Wait for the next message. Buffered messages are delivered in arrival
+    /// order, then `Terminated` or `Ended` exactly once, then `None`.
+    pub async fn recv(&mut self) -> Option<EventStreamMessage> {
+        if let Some(message) = self.prefetch.pop_front() {
+            return Some(message);
+        }
+        if self.done {
+            return None;
+        }
+        loop {
+            match self.stream.recv().await {
+                Some(StreamFrame::Event(notification)) => {
+                    if let Some(message) = decode_event_notification(&notification) {
+                        self.observe(&message);
+                        return Some(message);
+                    }
+                }
+                Some(StreamFrame::Ended(end)) => {
+                    self.done = true;
+                    return Some(ended_message(&end));
+                }
+                None => {
+                    self.done = true;
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// Latest cursor delivered on this stream, for reconnection. `None` when
     /// the event type does not support replay or nothing was observed yet.
     pub fn latest_cursor(&self) -> Option<&str> {
         self.cursor.as_deref()
     }
-}
 
-pub(super) struct StreamState {
-    /// Token of the handle this state belongs to, for ownership checks.
-    token: u64,
-    request_id: RequestId,
-    pending: VecDeque<EventStreamMessage>,
-    terminated: bool,
-    /// HTTP push stream, when the session is Streamable HTTP.
-    http: Option<HttpEventStream>,
+    /// Cancel the subscription: `notifications/cancelled` on stdio, an
+    /// aborted response on Streamable HTTP. Late notifications for it are
+    /// dropped by the connection reader.
+    pub fn close(self) {
+        self.stream.close();
+    }
+
+    fn observe(&mut self, message: &EventStreamMessage) {
+        let cursor = match message {
+            EventStreamMessage::Active { cursor, .. }
+            | EventStreamMessage::Heartbeat { cursor } => cursor.clone(),
+            EventStreamMessage::Event(EventItem {
+                cursor: Some(cursor),
+                ..
+            }) => Some(cursor.clone()),
+            _ => None,
+        };
+        if let Some(cursor) = cursor {
+            self.cursor = Some(cursor);
+        }
+    }
 }
 
 impl McpClient {
@@ -111,21 +198,23 @@ impl McpClient {
     ///
     /// The request budget covers only the opening. The stream itself is
     /// long-lived and heartbeats are the liveness signal, so no request
-    /// timeout is applied to its lifetime. After a disconnect the caller
-    /// resumes by opening a new stream with
-    /// [`EventStreamHandle::latest_cursor`].
+    /// timeout is applied to its lifetime. Any number of streams may be open
+    /// on one client; each is routed by its subscription id and buffered on
+    /// its own, so a slow reader never blocks another stream or a request.
+    /// After an end, resume by opening a new stream with
+    /// [`EventStream::latest_cursor`].
     pub async fn open_event_stream(
         &mut self,
         params: StreamEventsParams,
-    ) -> Result<EventStreamHandle, McpError> {
+    ) -> Result<EventStream, McpError> {
         let budget = self.start_request()?;
         self.usable = true;
         if !self.discovery.capabilities.events {
             return Err(McpError::UnsupportedCapability);
         }
-        if self.stream_state.is_some() {
-            return Err(McpError::Configuration);
-        }
+        let capacity = params
+            .buffer_capacity
+            .unwrap_or(DEFAULT_EVENT_STREAM_BUFFER_CAPACITY);
         let mut request = Map::new();
         request.insert("name".to_owned(), Value::String(params.name));
         request.insert("arguments".to_owned(), Value::Object(params.arguments));
@@ -146,240 +235,125 @@ impl McpClient {
         let capabilities = client_capabilities();
         let params_value = Value::Object(request);
 
-        let state = match &mut self.session {
+        let routed = match &mut self.session {
             Session::Stdio(transport) => {
-                let request_id = transport
-                    .start_event_stream(params_value, &capabilities)
+                transport
+                    .start_event_stream(params_value, &capabilities, capacity)
                     .await
-                    .map_err(McpError::from_transport)?;
-                StreamState {
-                    token: 0,
-                    request_id,
-                    pending: VecDeque::new(),
-                    terminated: false,
-                    http: None,
-                }
             }
             Session::Http(transport) => {
-                let stream = transport
-                    .start_event_stream(params_value, &capabilities)
+                transport
+                    .start_event_stream(params_value, &capabilities, capacity)
                     .await
-                    .map_err(McpError::from_transport)?;
-                let request_id = stream.request_id().clone();
-                StreamState {
-                    token: 0,
-                    request_id,
-                    pending: VecDeque::new(),
-                    terminated: false,
-                    http: Some(stream),
-                }
             }
+        }
+        .map_err(McpError::from_transport)?;
+        let mut stream = EventStream {
+            stream: routed,
+            prefetch: VecDeque::new(),
+            cursor: None,
+            done: false,
         };
-        self.stream_state = Some(state);
 
         // Wait for the initial active confirmation within the opening budget.
+        // Frames that arrive before it are set aside and handed to the caller
+        // first, in arrival order. They must not go back into `prefetch`,
+        // which `recv` drains before the stream: that would hand the same
+        // frame back forever and never reach the confirmation.
         let confirmation = tokio::time::timeout(budget, async {
+            let mut early = VecDeque::new();
             loop {
-                let frame = self.next_stream_frame_raw().await?;
-                match frame {
-                    EventStreamMessage::Active { .. } | EventStreamMessage::Terminated => {
-                        self.push_stream_pending(frame);
-                        return Some(());
+                let Some(message) = stream.recv().await else {
+                    return Err(closed_before_active());
+                };
+                match message {
+                    EventStreamMessage::Active { .. } => {
+                        early.push_back(message);
+                        return Ok(early);
                     }
-                    other => self.push_stream_pending(other),
+                    EventStreamMessage::Terminated => return Err(closed_before_active()),
+                    EventStreamMessage::Ended { reason } => return Err(end_to_error(&reason)),
+                    message => early.push_back(message),
                 }
             }
         })
-        .await
-        .map_err(|_| McpError::Timeout);
-
-        if confirmation.is_err() {
-            self.close_event_stream_state();
-            // For stdio sessions the pending `events/stream` request stays
-            // alive server-side; send `notifications/cancelled` so the server
-            // can release it instead of waiting for the next poll.
-            if let Session::Stdio(transport) = &mut self.session {
-                if let Err(err) = transport
-                    .cancel_event_stream("event stream open timed out")
-                    .await
-                {
-                    tracing::debug!(error = %err, "Failed to cancel stdio event stream after timeout");
-                }
+        .await;
+        match confirmation {
+            Ok(Ok(early)) => {
+                stream.prefetch = early;
+                Ok(stream)
             }
-            return Err(McpError::Timeout);
-        }
-        if self
-            .stream_state
-            .as_ref()
-            .is_none_or(|state| state.terminated)
-        {
-            // The server closed or errored the stream before confirming.
-            self.close_event_stream_state();
-            return Err(McpError::from_transport(anyhow::anyhow!(
-                "events/stream closed before the active confirmation"
-            )));
-        }
-
-        let id = self.next_stream_token;
-        self.next_stream_token += 1;
-        if let Some(state) = self.stream_state.as_mut() {
-            state.token = id;
-        }
-        Ok(EventStreamHandle { id, cursor: None })
-    }
-
-    /// Wait for the next message on an open push stream. Returns `None` once
-    /// the stream has ended; `Terminated` is delivered before `None`.
-    ///
-    /// On stdio this polls the child's buffered notifications; on HTTP it
-    /// awaits frames from the routed SSE reader.
-    pub async fn next_event_message(
-        &mut self,
-        handle: &mut EventStreamHandle,
-    ) -> Option<EventStreamMessage> {
-        if !self
-            .stream_state
-            .as_ref()
-            .is_some_and(|state| state.token == handle.id)
-        {
-            return None;
-        }
-        let message = self.next_stream_frame_raw().await?;
-        match &message {
-            EventStreamMessage::Active { cursor, .. }
-            | EventStreamMessage::Heartbeat { cursor } => {
-                if cursor.is_some() {
-                    handle.cursor = cursor.clone();
-                }
+            Ok(Err(error)) => {
+                stream.close();
+                Err(error)
             }
-            EventStreamMessage::Event(EventItem {
-                cursor: Some(cursor),
-                ..
-            }) => {
-                handle.cursor = Some(cursor.clone());
-            }
-            _ => {}
-        }
-        if matches!(message, EventStreamMessage::Terminated) {
-            self.close_event_stream_state();
-        }
-        Some(message)
-    }
-
-    /// Explicitly cancel an open push subscription. On stdio this sends
-    /// `notifications/cancelled`; on HTTP it aborts the response stream.
-    pub async fn close_event_stream(&mut self, _handle: EventStreamHandle) -> Result<(), McpError> {
-        self.close_event_stream_state();
-        match &mut self.session {
-            Session::Stdio(transport) => transport
-                .cancel_event_stream("client closed event stream")
-                .await
-                .map_err(McpError::from_transport),
-            Session::Http(_) => Ok(()),
-        }
-    }
-
-    fn close_event_stream_state(&mut self) {
-        if let Some(state) = self.stream_state.take() {
-            if let Some(stream) = state.http {
-                stream.abort();
+            Err(_) => {
+                // The pending `events/stream` request may stay alive
+                // server-side; closing the stream cancels it so the server
+                // can release it.
+                stream.close();
+                Err(McpError::Timeout)
             }
         }
     }
 
-    /// Pull one frame, waiting as needed. `None` means the stream is over and
-    /// all buffered frames were delivered.
-    async fn next_stream_frame_raw(&mut self) -> Option<EventStreamMessage> {
-        let state = self.stream_state.as_ref()?;
-        let (request_id, is_http) = (state.request_id.clone(), state.http.is_some());
-        loop {
-            if let Some(message) = self.pop_stream_pending() {
-                return Some(message);
-            }
-            match self.stream_state.as_ref() {
-                None => return None,
-                Some(state) if state.terminated => return None,
-                _ => {}
-            }
-            if is_http {
-                let frame = {
-                    let state = self.stream_state.as_mut()?;
-                    state.http.as_mut()?.recv().await
-                };
-                match frame {
-                    Some(HttpEventStreamFrame::Notification(notification)) => {
-                        let request_id = request_id.clone();
-                        if let Some(message) = notification_to_message(&notification, &request_id) {
-                            self.push_stream_pending(message);
-                        }
-                    }
-                    Some(HttpEventStreamFrame::Closed(_)) | None => {
-                        let terminated = EventStreamMessage::Terminated;
-                        if let Some(state) = self.stream_state.as_mut() {
-                            state.terminated = true;
-                        }
-                        self.push_stream_pending(terminated);
-                    }
-                }
-            } else {
-                let notifications = match &mut self.session {
-                    Session::Stdio(transport) => transport.drain_notifications().await,
-                    Session::Http(_) => Vec::new(),
-                };
-                for notification in notifications {
-                    let request_id = request_id.clone();
-                    if let Some(message) = notification_to_message(&notification, &request_id) {
-                        self.push_stream_pending(message);
-                    }
-                }
-                let closed = match &mut self.session {
-                    Session::Stdio(transport) => {
-                        transport.poll_event_stream_closed().ok().flatten()
-                    }
-                    Session::Http(_) => None,
-                };
-                if closed.is_some() {
-                    if let Some(state) = self.stream_state.as_mut() {
-                        state.terminated = true;
-                    }
-                    self.push_stream_pending(EventStreamMessage::Terminated);
-                } else if self.pop_stream_pending().is_none() {
-                    tokio::time::sleep(STDIO_POLL_INTERVAL).await;
-                }
-            }
+    /// Events notifications dropped on this connection because their
+    /// subscription id was missing, unknown or already closed.
+    pub fn dropped_event_notifications(&self) -> u64 {
+        match &self.session {
+            Session::Stdio(transport) => transport.dropped_event_notifications(),
+            Session::Http(transport) => transport.dropped_event_notifications(),
         }
-    }
-
-    fn push_stream_pending(&mut self, message: EventStreamMessage) {
-        if let Some(state) = self.stream_state.as_mut() {
-            state.pending.push_back(message);
-        }
-    }
-
-    fn pop_stream_pending(&mut self) -> Option<EventStreamMessage> {
-        self.stream_state.as_mut()?.pending.pop_front()
     }
 }
 
-/// Convert a `notifications/events/*` message to the public enum, when it
-/// belongs to the given subscription. Returns `None` for unrelated messages.
-fn notification_to_message(
-    notification: &JsonRpcNotification,
-    request_id: &RequestId,
-) -> Option<EventStreamMessage> {
-    let params = notification.params.as_ref()?;
-    let sub = params
-        .get("_meta")
-        .and_then(|meta| meta.get("io.modelcontextprotocol/subscriptionId"))?;
-    let matches = match request_id {
-        RequestId::Number(number) => {
-            sub.as_i64() == Some(*number) || sub.as_str() == Some(&number.to_string())
+fn closed_before_active() -> McpError {
+    McpError::from_transport(anyhow::anyhow!(
+        "events/stream closed before the active confirmation"
+    ))
+}
+
+fn end_to_error(reason: &EventStreamEndReason) -> McpError {
+    match reason {
+        EventStreamEndReason::Disconnected => McpError::Disconnected,
+        EventStreamEndReason::Overflow => McpError::from_transport(anyhow::anyhow!(
+            "events/stream buffer overflowed before the active confirmation"
+        )),
+        EventStreamEndReason::Rejected { code, data, .. } => {
+            McpError::from_transport(McpRemoteFailure::rpc(*code, data.as_ref(), None).into())
         }
-        RequestId::String(string) => sub.as_str() == Some(string.as_str()),
-    };
-    if !matches {
-        return None;
     }
+}
+
+fn ended_message(end: &StreamEnd) -> EventStreamMessage {
+    match end {
+        StreamEnd::Response(response) => match &response.error {
+            None => EventStreamMessage::Terminated,
+            Some(error) => EventStreamMessage::Ended {
+                reason: EventStreamEndReason::Rejected {
+                    code: error.code,
+                    message: error.message.clone(),
+                    data: error.data.clone(),
+                },
+            },
+        },
+        StreamEnd::Disconnected => EventStreamMessage::Ended {
+            reason: EventStreamEndReason::Disconnected,
+        },
+        StreamEnd::Overflow => EventStreamMessage::Ended {
+            reason: EventStreamEndReason::Overflow,
+        },
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "events_stream_tests.rs"]
+mod multiplex_tests;
+
+/// Convert a `notifications/events/*` message to the public enum. Returns
+/// `None` for other methods and for malformed events.
+fn decode_event_notification(notification: &JsonRpcNotification) -> Option<EventStreamMessage> {
+    let params = notification.params.as_ref()?;
     let cursor = || {
         params
             .get("cursor")
@@ -434,7 +408,7 @@ mod tests {
 
     fn decoded_event(item: Value) -> EventItem {
         let notification = event_notification(item);
-        match notification_to_message(&notification, &RequestId::Number(3)).unwrap() {
+        match decode_event_notification(&notification).unwrap() {
             EventStreamMessage::Event(event) => event,
             other => panic!("expected Event, got {other:?}"),
         }
@@ -506,6 +480,44 @@ mod tests {
                 Some(value) => assert_eq!(wire["operationKey"], value),
                 None => assert!(wire.get("operationKey").is_none()),
             }
+        }
+    }
+
+    #[test]
+    fn server_error_response_ends_the_stream_as_rejected() {
+        let response = serde_json::from_value(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "error": {"code": -32000, "message": "unknown event", "data": {"k": 1}}
+        }))
+        .unwrap();
+        assert_eq!(
+            end_reason(ended_message(&StreamEnd::Response(response))),
+            EventStreamEndReason::Rejected {
+                code: -32000,
+                message: "unknown event".to_owned(),
+                data: Some(json!({"k": 1})),
+            }
+        );
+        let ok = serde_json::from_value(json!({"jsonrpc": "2.0", "id": 4, "result": {}})).unwrap();
+        assert!(matches!(
+            ended_message(&StreamEnd::Response(ok)),
+            EventStreamMessage::Terminated
+        ));
+        assert_eq!(
+            end_reason(ended_message(&StreamEnd::Overflow)),
+            EventStreamEndReason::Overflow
+        );
+        assert_eq!(
+            end_reason(ended_message(&StreamEnd::Disconnected)),
+            EventStreamEndReason::Disconnected
+        );
+    }
+
+    fn end_reason(message: EventStreamMessage) -> EventStreamEndReason {
+        match message {
+            EventStreamMessage::Ended { reason } => reason,
+            other => panic!("expected Ended, got {other:?}"),
         }
     }
 }

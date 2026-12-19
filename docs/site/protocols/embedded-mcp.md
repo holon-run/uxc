@@ -143,18 +143,42 @@ omitting keys the server did not send. Existing `eventId`, `cursor`, and
 When the server advertises the Events extension, `open_event_stream` sends one
 `events/stream` request for an event descriptor whose `delivery` includes
 `"stream"` and waits for the initial `notifications/events/active`
-confirmation within the normal request budget. The stream itself is
-long-lived: no request timeout applies to its lifetime, and heartbeats are the
-liveness signal.
+confirmation within the normal request budget. It returns an `EventStream`
+that is read with `EventStream::recv` without holding the client, so requests,
+calls, and other streams on the same client keep working while this one is
+idle, slow, or closed. The stream itself is long-lived: no request timeout
+applies to its lifetime, and heartbeats are the liveness signal.
 
-`next_event_message` returns `Active`, `Event`, `Heartbeat`, and per-occurrence
-`Error` messages, then a final `Terminated` once the server (or the transport)
-closes the subscription; after that it returns `None`. All server-supplied
-fields are untrusted. `EventStreamHandle::latest_cursor` reports the newest
-observed cursor so the caller can resume after a disconnect by opening a new
-stream with `StreamEventsParams::cursor`; reconnection and backoff policy
-belong to the host application. `close_event_stream` cancels the subscription
-(`notifications/cancelled` on stdio, stream abort on Streamable HTTP).
+`recv` returns `Active`, then `Event`, `Heartbeat`, and per-occurrence `Error`
+messages in arrival order, including frames the server sent before the
+confirmation. All server-supplied fields are untrusted. The stream ends with
+exactly one final message:
 
-At most one stream is open per client at a time; opening another while one is
-active returns a configuration error, so close the previous stream first.
+- `Terminated`: the server ended the subscription normally, with
+  `notifications/events/terminated` or a successful final response.
+- `Ended { reason }`: the subscription ended without a normal termination.
+  `Disconnected` means the connection or the response ended, so the
+  server-side subscription state is unknown. `Overflow` means the reader fell
+  behind and events were lost. `Rejected` carries the server's final JSON-RPC
+  error.
+
+Messages buffered before an end are delivered first, including when the client
+is closed or the connection drops, and `recv` returns `None` after the end.
+
+Any number of streams may be open on one client. The connection routes each
+`notifications/events/*` message by its subscription id into the owning
+stream's bounded mailbox, so a slow reader never blocks another stream or a
+request. `StreamEventsParams::with_buffer_capacity` sets the mailbox size (256
+frames by default). When the mailbox is full, heartbeats are dropped and any
+other frame ends that stream with `Overflow`. Events notifications whose
+subscription id is missing, unknown, or already closed are dropped and counted
+by `McpClient::dropped_event_notifications`; they never reach another stream
+or the shared notification queue.
+
+`EventStream::latest_cursor` reports the newest observed cursor so the caller
+can resume after an end by opening a new stream with
+`StreamEventsParams::cursor`; reconnection and backoff policy belong to the
+host application. `EventStream::close` cancels only that subscription
+(`notifications/cancelled` on stdio, an aborted response on Streamable HTTP),
+and dropping the stream does the same. Closing the client ends every open
+stream.
