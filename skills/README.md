@@ -94,6 +94,10 @@ notes, and maintenance logs.
 - [`thegraph-token-mcp-skill`](thegraph-token-mcp-skill/SKILL.md)
 - [`upbit-openapi-skill`](upbit-openapi-skill/SKILL.md)
 
+### Health and Knowledge
+
+- [`healthvietnam-mcp-skill`](healthvietnam-mcp-skill/SKILL.md)
+
 <!-- INDEX:START -->
 
 - [alchemy-openapi-skill](./alchemy-openapi-skill/)
@@ -226,6 +230,10 @@ notes, and maintenance logs.
 
 - [goldrush-mcp-skill](./goldrush-mcp-skill/)
   Use GoldRush MCP through UXC for multichain wallet balances, transfers, portfolio history, NFT ownership, token approvals, prices, and chain metadata via stdio MCP with injected API-key auth.
+  <!-- mdorigin:index kind=article -->
+
+- [healthvietnam-mcp-skill](./healthvietnam-mcp-skill/)
+  Query bilingual evidence-based health guides, lab reference ranges, WHO Asia-Pacific clinical calculators, and healthcare career guides via Health Vietnam MCP through UXC.
   <!-- mdorigin:index kind=article -->
 
 - [helius-openapi-skill](./helius-openapi-skill/)
