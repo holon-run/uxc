@@ -60,6 +60,7 @@ notes, and maintenance logs.
 - [`bitquery-graphql-skill`](bitquery-graphql-skill/SKILL.md)
 - [`blocknative-openapi-skill`](blocknative-openapi-skill/SKILL.md)
 - [`blockscout-openapi-skill`](blockscout-openapi-skill/SKILL.md)
+- [`btb-finance-openapi-skill`](btb-finance-openapi-skill/SKILL.md)
 - [`bybit-openapi-skill`](bybit-openapi-skill/SKILL.md)
 - [`chainbase-openapi-skill`](chainbase-openapi-skill/SKILL.md)
 - [`coinapi-openapi-skill`](coinapi-openapi-skill/SKILL.md)
@@ -134,6 +135,10 @@ notes, and maintenance logs.
 
 - [blockscout-openapi-skill](./blockscout-openapi-skill/)
   Operate Blockscout explorer reads through UXC with a curated OpenAPI schema, instance-specific host selection, and read-first guardrails.
+  <!-- mdorigin:index kind=article -->
+
+- [btb-finance-openapi-skill](./btb-finance-openapi-skill/)
+  Operate BTB Finance DeFi data APIs through UXC with a curated OpenAPI schema, free tier or API key auth, and read-first guardrails.
   <!-- mdorigin:index kind=article -->
 
 - [bybit-openapi-skill](./bybit-openapi-skill/)

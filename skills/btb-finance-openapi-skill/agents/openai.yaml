@@ -1,0 +1,4 @@
+interface:
+  display_name: "BTB Finance API"
+  short_description: "Operate BTB Finance DeFi data reads via UXC"
+  default_prompt: "Use $btb-finance-openapi-skill to discover and execute BTB Finance DeFi data operations (yields, graded pools, token checks, on-chain prices, depeg scan, wallet positions) through UXC with read-first guardrails."
