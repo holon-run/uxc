@@ -1,0 +1,710 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "BTB Finance Curated API",
+    "version": "1.0.0",
+    "description": "Curated read-only BTB Finance DeFi data surface for UXC: yields, pools with risk grades, token checks, on-chain prices, depeg scan, wallet positions and tokenized stocks. Full schema: https://mcp.btb.finance/openapi.json"
+  },
+  "servers": [
+    {
+      "url": "https://mcp.btb.finance"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "ApiKeyHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-api-key"
+      }
+    }
+  },
+  "paths": {
+    "/api/v1/yield/compare": {
+      "get": {
+        "operationId": "get_yield_compare",
+        "summary": "Compare lending, vault, staking and RWA yields for a token",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "description": "Symbol or address, e.g. \"USDC\", \"ETH\" (includes staking), \"WBTC\".",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "chain",
+            "in": "query",
+            "required": false,
+            "description": "Chain name or id, e.g. \"base\", \"ethereum\", \"bnb\", \"robinhood\", 8453. Omit for all chains.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kinds",
+            "in": "query",
+            "required": false,
+            "description": "Only these kinds (fixed is Pendle fixed rates; vault includes Morpho and Yearn). Default all.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "protocol",
+            "in": "query",
+            "required": false,
+            "description": "Filter by protocol name (case-insensitive substring, e.g. \"Aave\", \"Morpho\", \"Compound\", \"Fluid\", \"Kamino\", \"Pendle\", \"Yearn\").",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortBy",
+            "in": "query",
+            "required": false,
+            "description": "Sort order: \"apy\" (default, base APY), \"totalApy\" (base + rewards), or \"tvl\" (largest TVL first).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "apy",
+                "totalApy",
+                "tvl"
+              ]
+            }
+          },
+          {
+            "name": "minTvlUsd",
+            "in": "query",
+            "required": false,
+            "description": "Skip smaller markets. Default 1000000.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "stableOnly",
+            "in": "query",
+            "required": false,
+            "description": "Only markets whose rate has been steady (1 day vs 7 days, or now vs 30 days).",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Default 15.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/pool/top": {
+      "get": {
+        "operationId": "get_pool_top",
+        "summary": "Top liquidity pools ranked by APR or TVL",
+        "parameters": [
+          {
+            "name": "chain",
+            "in": "query",
+            "required": false,
+            "description": "Chain name or id, e.g. \"base\", \"ethereum\", \"bnb\", \"robinhood\", 8453. Omit for all chains.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "maxRisk",
+            "in": "query",
+            "required": false,
+            "description": "Worst risk grade to include (A safest). Default: all.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "A",
+                "B",
+                "C",
+                "D",
+                "E"
+              ]
+            }
+          },
+          {
+            "name": "minTvlUsd",
+            "in": "query",
+            "required": false,
+            "description": "Minimum TVL in USD. Default 100000.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "maxTvlUsd",
+            "in": "query",
+            "required": false,
+            "description": "Optional maximum TVL in USD.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "minVolume24hUsd",
+            "in": "query",
+            "required": false,
+            "description": "Minimum 24h trading volume in USD, e.g. 1000000 for $1M+ daily volume.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "minFees24hUsd",
+            "in": "query",
+            "required": false,
+            "description": "Minimum 24h LP fees in USD, e.g. 10000.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "minAprPct",
+            "in": "query",
+            "required": false,
+            "description": "Minimum APR percentage, e.g. 20.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "maxAprPct",
+            "in": "query",
+            "required": false,
+            "description": "Maximum APR percentage, e.g. 500.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "stableOnly",
+            "in": "query",
+            "required": false,
+            "description": "Only pairs of two stablecoins.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "canAddOnBtb",
+            "in": "query",
+            "required": false,
+            "description": "Only pools where BTB can build LP deposits directly.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "sortBy",
+            "in": "query",
+            "required": false,
+            "description": "Default apr.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "apr",
+                "tvl",
+                "volume",
+                "fees"
+              ]
+            }
+          },
+          {
+            "name": "dex",
+            "in": "query",
+            "required": false,
+            "description": "Only this DEX, e.g. \"aerodrome\", \"uniswap v3\", \"pancakeswap\".",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "description": "Only pools matching these token symbols or a token address, e.g. \"ETH USDC\".",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "description": "Alias for query: filter pools containing this token symbol or address, e.g. \"USDC\" or \"WETH\".",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rwaOnly",
+            "in": "query",
+            "required": false,
+            "description": "Only pools with a real world asset token on one side (tokenized stocks, pre-IPO shares, treasuries, gold). Each such pool says which asset, its type and issuer.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Default 10.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Skip this many, for paging. total gives how many match.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/pool/search": {
+      "get": {
+        "operationId": "get_pool_search",
+        "summary": "Search pools by token, chain, DEX, TVL or risk grade",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "chain",
+            "in": "query",
+            "required": false,
+            "description": "Chain name or id, e.g. \"base\", \"ethereum\", \"bnb\", \"robinhood\", 8453. Omit for all chains.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Default 10.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/pool/details": {
+      "get": {
+        "operationId": "get_pool_details",
+        "summary": "Full details, APR breakdown and risk grade for one pool",
+        "parameters": [
+          {
+            "name": "chain",
+            "in": "query",
+            "required": false,
+            "description": "Chain of the pool (not needed when pool is a key like \"base:0x\u2026\").",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "query",
+            "required": true,
+            "description": "The pool: its key from another tool (\"base:0x\u2026\") or its address / Uniswap V4 pool id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/token/quick_check": {
+      "get": {
+        "operationId": "get_token_quick_check",
+        "summary": "Fast token price, liquidity and basic risk check",
+        "parameters": [
+          {
+            "name": "chain",
+            "in": "query",
+            "required": true,
+            "description": "Chain name or id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "description": "Token address (0x...), or on Solana its mint address or symbol.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/token/price": {
+      "get": {
+        "operationId": "get_token_price",
+        "summary": "World USD price for any crypto, stock, ETF or forex symbol",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "description": "BTC, ETH, SOL, AAPL, TSLA, AAPLX, psx:OGDC, or a token address with chain.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "market",
+            "in": "query",
+            "required": false,
+            "description": "Only when a symbol means two things (a ticker and a token).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "crypto",
+                "stock",
+                "psx"
+              ]
+            }
+          },
+          {
+            "name": "chain",
+            "in": "query",
+            "required": false,
+            "description": "Only for crypto: ethereum, base, bnb, arbitrum, solana...",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/token/onchain_price": {
+      "get": {
+        "operationId": "get_token_onchain_price",
+        "summary": "Live on-chain DEX pool price for a token address or symbol",
+        "parameters": [
+          {
+            "name": "chain",
+            "in": "query",
+            "required": true,
+            "description": "ethereum, base, bnb, arbitrum, optimism, polygon, unichain, robinhood, arc...",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "description": "Token address (best) or symbol.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/scan/depeg": {
+      "get": {
+        "operationId": "get_scan_depeg",
+        "summary": "Stablecoin, LST and LRT peg deviations against target ratio",
+        "parameters": [
+          {
+            "name": "minDeviationPct",
+            "in": "query",
+            "required": false,
+            "description": "Minimum absolute deviation % from peg. Default 0.15.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "tradeSizeUsd",
+            "in": "query",
+            "required": false,
+            "description": "Reference trade size in USD. Default 10000.",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/portfolio": {
+      "get": {
+        "operationId": "get_wallet_portfolio",
+        "summary": "DeFi protocol positions across chains for a wallet",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "query",
+            "required": true,
+            "description": "An EVM address (0x...) or a Solana address.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fresh",
+            "in": "query",
+            "required": false,
+            "description": "Scan every protocol on every chain now instead of only what the wallet used (default false).",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "chains",
+            "in": "query",
+            "required": false,
+            "description": "Optional comma-separated chains to limit the scan, e.g. \"base,ethereum\". Default: every chain.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    },
+    "/api/v1/stocks/tokenized_stocks": {
+      "get": {
+        "operationId": "get_stocks_tokenized_stocks",
+        "summary": "Tokenized stocks grouped by security with issuer and network totals",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "description": "Optional ticker or company name filter (e.g. NVDA, AAPL).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "chain",
+            "in": "query",
+            "required": false,
+            "description": "Optional chain filter (e.g. base, ethereum, solana).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issuer",
+            "in": "query",
+            "required": false,
+            "description": "Optional issuer filter (e.g. Coinbase, Ondo, xStocks).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Securities to return. Default 100.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Free tier rate limit reached (20 calls a minute without a key)"
+          }
+        }
+      }
+    }
+  }
+}
