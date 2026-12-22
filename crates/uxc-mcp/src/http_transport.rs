@@ -548,16 +548,17 @@ impl McpHttpTransport {
                 return Err(McpRemoteFailure::http(status, true).into());
             }
         }
+        let response_session_id = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
         if self.protocol_context.era == McpProtocolEra::Legacy
             && (!self.embedded || (method == "initialize" && status.is_success()))
         {
-            if let Some(session_id) = response
-                .headers()
-                .get("mcp-session-id")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string())
-            {
-                *self.session_id.lock().await = Some(session_id);
+            if let Some(session_id) = response_session_id.as_ref() {
+                *self.session_id.lock().await = Some(session_id.clone());
             }
         }
         let www_authenticate = response
@@ -602,9 +603,15 @@ impl McpHttpTransport {
             if !status.is_success() {
                 return Err(TransportFailure::HttpStatus(status).into());
             }
-            return reply
+            let result = reply
                 .result
-                .context("MCP server response missing result field");
+                .context("MCP server response missing result field")?;
+            if self.protocol_context.era == McpProtocolEra::Modern && method == "server/discover" {
+                if let Some(session_id) = response_session_id {
+                    *self.session_id.lock().await = Some(session_id);
+                }
+            }
+            return Ok(result);
         }
         let body = body.unwrap_or_else(|_| "Unable to read response body".to_string());
 
@@ -641,9 +648,15 @@ impl McpHttpTransport {
         }
 
         // Return result
-        json_response
+        let result = json_response
             .result
-            .context("MCP server response missing result field")
+            .context("MCP server response missing result field")?;
+        if self.protocol_context.era == McpProtocolEra::Modern && method == "server/discover" {
+            if let Some(session_id) = response_session_id {
+                *self.session_id.lock().await = Some(session_id);
+            }
+        }
+        Ok(result)
     }
 
     async fn send_jsonrpc_request(
@@ -651,11 +664,7 @@ impl McpHttpTransport {
         request: &JsonRpcRequest,
         custom_headers: &[(HeaderName, HeaderValue)],
     ) -> Result<reqwest::Response> {
-        let session_id = if self.protocol_context.era == McpProtocolEra::Legacy {
-            self.session_id.lock().await.clone()
-        } else {
-            None
-        };
+        let session_id = self.session_id.lock().await.clone();
         self.send_with_managed_auth_retry("POST", |url| {
             let mut req = self
                 .client
@@ -3978,6 +3987,341 @@ mod tests {
             .await
             .unwrap();
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn modern_discover_without_session_omits_session_header_on_subsequent_requests() {
+        let mut server = mockito::Server::new_async().await;
+        let discover = server
+            .mock("POST", "/")
+            .match_header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+            .match_header("mcp-method", "server/discover")
+            .match_header("mcp-session-id", mockito::Matcher::Missing)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"modern-stateless","version":"1"}}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let list = server
+            .mock("POST", "/")
+            .match_header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+            .match_header("mcp-method", "tools/list")
+            .match_header("mcp-session-id", mockito::Matcher::Missing)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let call = server
+            .mock("POST", "/")
+            .match_header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+            .match_header("mcp-method", "tools/call")
+            .match_header("mcp-name", "echo")
+            .match_header("mcp-session-id", mockito::Matcher::Missing)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"pong"}]}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let mut transport =
+            McpHttpTransport::embedded(server.url(), None, Duration::from_secs(5)).unwrap();
+        let init = transport.initialize_embedded().await.unwrap();
+        assert_eq!(init.protocolVersion, MCP_MODERN_PROTOCOL_VERSION);
+        let tools = transport.list_tools().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "echo");
+        let result = transport.call_tool("echo", None).await.unwrap();
+        assert_eq!(result.content[0].as_value()["text"], "pong");
+        transport.close_embedded().await.unwrap();
+
+        discover.assert_async().await;
+        list.assert_async().await;
+        call.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn modern_strict_session_captures_discover_session_and_rejects_missing_or_wrong_session()
+    {
+        use hyper::service::{make_service_fn, service_fn};
+        use hyper::{Body, Method, Request, Response, Server, StatusCode};
+        use std::convert::Infallible;
+
+        const STRICT_SESSION: &str = "modern-strict-session-42";
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+
+        let server = Server::from_tcp(listener)
+            .unwrap()
+            .serve(make_service_fn(|_| async {
+                Ok::<_, Infallible>(service_fn(|req: Request<Body>| async move {
+                    let method_http = req.method().clone();
+                    let headers = req.headers().clone();
+                    let body = hyper::body::to_bytes(req.into_body()).await.unwrap();
+                    let rpc: JsonValue = serde_json::from_slice(&body).unwrap_or(JsonValue::Null);
+                    let rpc_method = rpc["method"].as_str().unwrap_or("");
+                    let session_hdr = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+                    let proto_hdr = headers
+                        .get("mcp-protocol-version")
+                        .and_then(|v| v.to_str().ok());
+
+                    if method_http == Method::DELETE {
+                        if session_hdr != Some(STRICT_SESSION) {
+                            return Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(StatusCode::NOT_FOUND)
+                                    .body(Body::from("missing or invalid session"))
+                                    .unwrap(),
+                            );
+                        }
+                        return Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::NO_CONTENT)
+                                .body(Body::empty())
+                                .unwrap(),
+                        );
+                    }
+
+                    if rpc_method == "server/discover" {
+                        if proto_hdr != Some(MCP_MODERN_PROTOCOL_VERSION)
+                            || headers.get("mcp-method").and_then(|v| v.to_str().ok())
+                                != Some("server/discover")
+                        {
+                            return Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(StatusCode::BAD_REQUEST)
+                                    .body(Body::from("missing modern headers"))
+                                    .unwrap(),
+                            );
+                        }
+                        let reply = json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc["id"],
+                            "result": {
+                                "supportedVersions": [MCP_MODERN_PROTOCOL_VERSION],
+                                "capabilities": {"tools": {}},
+                                "serverInfo": {"name": "strict-modern", "version": "1"}
+                            }
+                        });
+                        return Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "application/json")
+                                .header("Mcp-Session-Id", STRICT_SESSION)
+                                .body(Body::from(reply.to_string()))
+                                .unwrap(),
+                        );
+                    }
+
+                    // Strict session enforcement: reject missing or mismatched session.
+                    if session_hdr != Some(STRICT_SESSION) {
+                        return Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::NOT_FOUND)
+                                .body(Body::from("missing or invalid session"))
+                                .unwrap(),
+                        );
+                    }
+                    if proto_hdr != Some(MCP_MODERN_PROTOCOL_VERSION)
+                        || headers.get("mcp-method").and_then(|v| v.to_str().ok())
+                            != Some(rpc_method)
+                    {
+                        return Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::BAD_REQUEST)
+                                .body(Body::from("missing modern headers"))
+                                .unwrap(),
+                        );
+                    }
+
+                    let result = match rpc_method {
+                        "tools/list" => json!({
+                            "tools": [{"name": "echo", "inputSchema": {"type": "object"}}]
+                        }),
+                        "tools/call" => {
+                            if headers.get("mcp-name").and_then(|v| v.to_str().ok()) != Some("echo")
+                            {
+                                return Ok::<_, Infallible>(
+                                    Response::builder()
+                                        .status(StatusCode::BAD_REQUEST)
+                                        .body(Body::from("missing mcp-name header"))
+                                        .unwrap(),
+                                );
+                            }
+                            json!({
+                                "content": [{"type": "text", "text": "strict-ok"}]
+                            })
+                        }
+                        _ => {
+                            return Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(StatusCode::BAD_REQUEST)
+                                    .body(Body::from("unexpected method"))
+                                    .unwrap(),
+                            );
+                        }
+                    };
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc["id"],
+                        "result": result
+                    });
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/json")
+                            .body(Body::from(reply.to_string()))
+                            .unwrap(),
+                    )
+                }))
+            }));
+        let server_task = tokio::spawn(async move {
+            let _ = server.await;
+        });
+
+        // Prove the strict mock rejects missing and wrong Mcp-Session-Id headers.
+        let raw_client = Client::new();
+        let list_payload = json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL_VERSION
+                }
+            }
+        });
+        let missing_resp = raw_client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", MCP_MODERN_PROTOCOL_VERSION)
+            .header("Mcp-Method", "tools/list")
+            .json(&list_payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let wrong_resp = raw_client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", MCP_MODERN_PROTOCOL_VERSION)
+            .header("Mcp-Method", "tools/list")
+            .header("Mcp-Session-Id", "wrong-session")
+            .json(&list_payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // Embedded transport captures Mcp-Session-Id from Modern server/discover and forwards it.
+        let mut transport =
+            McpHttpTransport::embedded(url.clone(), None, Duration::from_secs(5)).unwrap();
+        let init = transport.initialize_embedded().await.unwrap();
+        assert_eq!(init.protocolVersion, MCP_MODERN_PROTOCOL_VERSION);
+        let tools = transport.list_tools().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "echo");
+        let call_result = transport.call_tool("echo", None).await.unwrap();
+        assert_eq!(call_result.content[0].as_value()["text"], "strict-ok");
+        transport.close_embedded().await.unwrap();
+
+        // Non-embedded Modern transport also captures and forwards Mcp-Session-Id.
+        let non_embedded = McpHttpTransport::with_auth_timeout_and_era(
+            url,
+            None,
+            Duration::from_secs(5),
+            McpProtocolEra::Modern,
+        )
+        .unwrap();
+        let init = non_embedded.initialize().await.unwrap();
+        assert_eq!(init.protocolVersion, MCP_MODERN_PROTOCOL_VERSION);
+        let tools = non_embedded.list_tools().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        let call_result = non_embedded.call_tool("echo", None).await.unwrap();
+        assert_eq!(call_result.content[0].as_value()["text"], "strict-ok");
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_modern_discover_does_not_leak_session_into_legacy_fallback() {
+        let mut server = mockito::Server::new_async().await;
+        let discover = server
+            .mock("POST", "/")
+            .match_header("mcp-method", "server/discover")
+            .match_header("mcp-session-id", mockito::Matcher::Missing)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_header("mcp-session-id", "stale-modern-session")
+            .with_body(
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let initialize = server
+            .mock("POST", "/")
+            .match_header("mcp-session-id", mockito::Matcher::Missing)
+            .match_body(mockito::Matcher::PartialJson(json!({"method": "initialize"})))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_header("mcp-session-id", "legacy-session-7")
+            .with_body(r#"{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"legacy","version":"1"}}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let initialized = server
+            .mock("POST", "/")
+            .match_header("mcp-session-id", "legacy-session-7")
+            .match_body(mockito::Matcher::PartialJson(
+                json!({"method": "notifications/initialized"}),
+            ))
+            .with_status(202)
+            .expect(1)
+            .create_async()
+            .await;
+        let list = server
+            .mock("POST", "/")
+            .match_header("mcp-session-id", "legacy-session-7")
+            .match_header("mcp-protocol-version", "2025-11-25")
+            .match_body(mockito::Matcher::PartialJson(json!({"method": "tools/list"})))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"legacy_tool","inputSchema":{"type":"object"}}]}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let delete = server
+            .mock("DELETE", "/")
+            .match_header("mcp-session-id", "legacy-session-7")
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let mut transport =
+            McpHttpTransport::embedded(server.url(), None, Duration::from_secs(5)).unwrap();
+        let init = transport.initialize_embedded().await.unwrap();
+        assert_eq!(init.protocolVersion, "2025-11-25");
+        let tools = transport.list_tools().await.unwrap();
+        assert_eq!(tools[0].name, "legacy_tool");
+        transport.close_embedded().await.unwrap();
+
+        discover.assert_async().await;
+        initialize.assert_async().await;
+        initialized.assert_async().await;
+        list.assert_async().await;
+        delete.assert_async().await;
     }
 
     #[tokio::test]

@@ -90,6 +90,7 @@ impl Drop for Fixture {
 #[derive(Clone, Copy, Default)]
 struct Behavior {
     modern: bool,
+    strict_session: bool,
     events: bool,
     authenticated: bool,
     non_mcp: bool,
@@ -279,6 +280,36 @@ async fn reply(
     }
     if behavior.connect_delay && method == "server/discover" {
         tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    if behavior.modern && method != "server/discover" {
+        let session_hdr = parts
+            .headers
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok());
+        if behavior.strict_session {
+            if session_hdr != Some(SESSION) {
+                return response(404, "missing or invalid session");
+            }
+            if parts
+                .headers
+                .get("mcp-protocol-version")
+                .and_then(|v| v.to_str().ok())
+                != Some("2026-07-28")
+            {
+                return response(400, "missing modern protocol version");
+            }
+            if method != "DELETE"
+                && parts
+                    .headers
+                    .get("mcp-method")
+                    .and_then(|v| v.to_str().ok())
+                    != Some(method)
+            {
+                return response(400, "missing modern method header");
+            }
+        } else if session_hdr.is_some() {
+            return response(400, "unexpected session header on stateless modern server");
+        }
     }
     if !behavior.modern && !matches!(method, "server/discover" | "initialize") {
         if parts
@@ -505,7 +536,9 @@ async fn reply(
             .body(Body::from(format!("data: {reply}\n\n")))
             .unwrap();
     }
-    if method == "initialize" {
+    if method == "initialize"
+        || (method == "server/discover" && behavior.modern && behavior.strict_session)
+    {
         return Response::builder()
             .header("mcp-session-id", SESSION)
             .body(Body::from(reply))
@@ -912,6 +945,83 @@ async fn call_tool_executes_and_returns_redacted_result() {
     assert!(second.structured_content.is_none());
     client.close().await.unwrap();
     assert!(fixture.methods().contains(&"tools/call".to_string()));
+}
+
+#[tokio::test]
+async fn modern_strict_session_captures_and_forwards_session_id() {
+    let fixture = Fixture::start(Behavior {
+        modern: true,
+        strict_session: true,
+        ..Behavior::default()
+    });
+
+    // The same strict-session fixture rejects requests with missing or wrong session headers.
+    let raw_client = reqwest::Client::new();
+    let list_body = json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/list",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+            }
+        }
+    });
+    let missing = raw_client
+        .post(&fixture.url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/list")
+        .json(&list_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let wrong = raw_client
+        .post(&fixture.url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/list")
+        .header("Mcp-Session-Id", "wrong-session")
+        .json(&list_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let mut client = connect(&fixture).await;
+    let discovery = client.discover().await.unwrap();
+    assert_eq!(discovery.protocol_version, "2026-07-28");
+    let tools = client.list_tools().await.unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    let result = client
+        .call_tool("one", Some(json!({"left": 1, "right": 1})))
+        .await
+        .unwrap();
+    assert!(!result.is_error);
+    assert_eq!(result.content, vec![json!({"type": "text", "text": "ok"})]);
+    client.close().await.unwrap();
+    assert_eq!(
+        fixture.methods(),
+        [
+            "tools/list",
+            "tools/list",
+            "server/discover",
+            "tools/list",
+            "tools/list",
+            "tools/call",
+            "DELETE",
+        ]
+    );
 }
 
 #[tokio::test]
