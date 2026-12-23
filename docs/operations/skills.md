@@ -71,6 +71,7 @@ bash skills/dexscreener-openapi-skill/scripts/validate.sh
 bash skills/helius-openapi-skill/scripts/validate.sh
 bash skills/blocknative-openapi-skill/scripts/validate.sh
 bash skills/near-jsonrpc-skill/scripts/validate.sh
+bash skills/nano-rpc-openapi-skill/scripts/validate.sh
 bash skills/hive-mcp-skill/scripts/validate.sh
 bash skills/nodit-openapi-skill/scripts/validate.sh
 bash skills/mempool-space-openapi-skill/scripts/validate.sh
