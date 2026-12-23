@@ -1,5 +1,5 @@
 //! Embedder-friendly, feature-gated client library for OpenAPI, GraphQL, and
-//! JSON-RPC schema APIs (excluding gRPC, CLI, daemon, SQLite, and `~/.uxc/`).
+//! JSON-RPC schema APIs (excluding CLI, daemon, SQLite, and `~/.uxc/`).
 //!
 //! Shares [`ManagedCredentials`] and [`CredentialProvider`] with [`uxc_mcp`] so
 //! host runtimes (such as Holon) can reuse a single credential provider across

@@ -1,6 +1,6 @@
 ---
 name: uxc
-description: Discover and call remote schema-exposed interfaces with UXC. Use when an agent or skill needs to list operations, inspect operation schemas, and execute OpenAPI, GraphQL, gRPC, MCP, or JSON-RPC calls via one CLI contract.
+description: Discover and call remote schema-exposed interfaces with UXC. Use when an agent or skill needs to list operations, inspect operation schemas, and execute OpenAPI, GraphQL, MCP, or JSON-RPC calls via one CLI contract.
 metadata:
   short-description: Discover and call remote schema APIs via UXC
 ---
@@ -12,7 +12,7 @@ Use this skill when a task requires calling a remote interface and the endpoint 
 ## When To Use
 
 - You need to call APIs/tools from another skill and want one consistent CLI workflow.
-- The interface may be OpenAPI, GraphQL, gRPC reflection, MCP, or JSON-RPC/OpenRPC.
+- The interface may be OpenAPI, GraphQL, MCP, or JSON-RPC/OpenRPC.
 - You need deterministic, machine-readable output (`ok`, `kind`, `data`, `error`).
 
 Do not use this skill for pure local file operations with no remote interface.
@@ -28,7 +28,6 @@ Do not use this skill for pure local file operations with no remote interface.
 ## Prerequisites
 
 - `uxc` is installed and available in `PATH`.
-- For gRPC runtime calls, `grpcurl` is installed and available in `PATH`.
 
 ### Install uxc
 

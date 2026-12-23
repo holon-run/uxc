@@ -95,7 +95,7 @@ protocol.
 
 That means:
 
-- OpenAPI, MCP, GraphQL, gRPC, and JSON-RPC may all produce inline values or artifact references
+- OpenAPI, MCP, GraphQL, and JSON-RPC may all produce inline values or artifact references
 - the caller should not need a different large-payload model per protocol
 
 ### 3. Preserve direct usability

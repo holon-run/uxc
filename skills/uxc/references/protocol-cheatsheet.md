@@ -9,12 +9,6 @@ UXC operation names follow protocol-native conventions.
   - `get:/users/{id}`
   - `post:/pet`
 
-## gRPC
-
-- Operation id format: `Service/Method`
-- Example:
-  - `addsvc.Add/Sum`
-
 ## GraphQL
 
 - Operation id format: `<operation_type>/<field>`

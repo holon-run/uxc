@@ -1,7 +1,7 @@
 # Embedded Rust MCP client
 
 Rust applications can depend directly on `uxc-mcp` to use MCP in process on a
-Tokio runtime. This does not pull in the UXC CLI, daemon, SQLite, or gRPC.
+Tokio runtime. This does not pull in the UXC CLI, daemon, or SQLite.
 Streamable HTTP supports HTTPS via rustls without depending on the root `uxc`
 crate. Existing users of `uxc::mcp` can continue to use that API.
 

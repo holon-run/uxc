@@ -87,7 +87,7 @@ Implementation reference:
 ### 1. Target the runtime surface, not each protocol directly
 
 Generated clients should target the daemon/runtime contract rather than generating a separate direct
-client for OpenAPI, GraphQL, gRPC, MCP, and JSON-RPC.
+client for OpenAPI, GraphQL, MCP, and JSON-RPC.
 
 That preserves UXC's core value:
 

@@ -12,7 +12,7 @@ English | [简体中文](README.zh-CN.md)
 [![Rust](https://img.shields.io/badge/rust-1.83%2B-orange.svg)](https://www.rust-lang.org)
 
 UXC helps agents and automation discover and invoke APIs and tools across
-OpenAPI, MCP, GraphQL, gRPC, and JSON-RPC through one consistent workflow.
+OpenAPI, MCP, GraphQL, and JSON-RPC through one consistent workflow.
 
 From discovery to structured invocation, UXC aims to keep calling patterns
 consistent across protocols while handling auth, output formatting, and
@@ -98,7 +98,7 @@ providers and protocol families.
 ### MCP-only tool calling
 
 MCP is an important part of the ecosystem, but many useful systems are exposed
-through OpenAPI, GraphQL, gRPC, or JSON-RPC instead.
+through OpenAPI, GraphQL, or JSON-RPC instead.
 
 UXC is designed to unify MCP with those adjacent protocol surfaces rather than
 stopping at MCP-only workflows.
@@ -121,7 +121,6 @@ UXC currently supports these protocol families behind one CLI contract:
 - OpenAPI / Swagger
 - MCP over HTTP and stdio
 - GraphQL introspection and execution
-- gRPC reflection-based discovery and unary invocation
 - JSON-RPC with OpenRPC-style discovery
 
 Related runtime support also includes:

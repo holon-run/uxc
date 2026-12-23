@@ -33,7 +33,7 @@ Always parse `ok` first.
 - Symptoms: timeout, connection reset, TLS error
 - Actions:
   - retry with bounded attempts
-  - verify endpoint health with native tooling (`curl`, `grpcurl`)
+  - verify endpoint health with native tooling such as `curl`
 
 5. OAuth authentication failure
 - Symptoms: `OAUTH_REQUIRED`, `OAUTH_REFRESH_FAILED`, `401 invalid_token`

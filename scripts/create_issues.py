@@ -31,7 +31,7 @@ ISSUES = [
     },
     {
         "title": "Implement protocol detection",
-        "body": "## Task\n\n- [ ] Probe OpenAPI endpoints\n- [ ] Attempt gRPC reflection\n- [ ] Try MCP discovery\n- [ ] Attempt GraphQL introspection\n- [ ] Return protocol type or error\n\n## Acceptance\n\n- Auto-detects all 4 protocols\n- Fast detection (< 2s per endpoint)\n- Clear error on unknown protocol",
+        "body": "## Task\n\n- [ ] Probe OpenAPI endpoints\n- [ ] Try JSON-RPC discovery via OpenRPC\n- [ ] Try MCP discovery\n- [ ] Attempt GraphQL introspection\n- [ ] Return protocol type or error\n\n## Acceptance\n\n- Auto-detects all 4 protocols\n- Fast detection (< 2s per endpoint)\n- Clear error on unknown protocol",
         "labels": ["priority: critical", "type: feature", "component: cli", "phase: 1"],
         "milestone": "Milestone 1: MVP"
     },

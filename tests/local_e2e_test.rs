@@ -14,14 +14,6 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn grpcurl_available() -> bool {
-    Command::new("grpcurl")
-        .arg("-help")
-        .output()
-        .map(|o| o.status.success() || !o.stdout.is_empty() || !o.stderr.is_empty())
-        .unwrap_or(false)
-}
-
 fn mcp_http_endpoint(addr: &str) -> String {
     format!("http://{addr}/mcp")
 }
@@ -531,97 +523,6 @@ fn test_jsonrpc_malformed_response() {
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
     assert_eq!(json["ok"], true);
     assert_eq!(json["data"]["invalid"], "malformed");
-}
-
-#[test]
-#[serial_test::serial]
-fn test_grpc_host_help_lists_operations() {
-    let _server = start_test_server("grpc", "ok");
-
-    let result = run_uxc(&[&format!("http://{}", _server.addr), "-h"]);
-
-    assert!(result.is_ok(), "Failed to run gRPC host help: {:?}", result);
-
-    let output = result.unwrap();
-    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
-
-    assert_eq!(json["ok"], true);
-    assert_eq!(json["protocol"], "grpc");
-
-    let ops: Vec<&str> = json["data"]["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v["operation_id"].as_str())
-        .collect();
-
-    assert!(
-        ops.contains(&"addsvc.Add/Sum"),
-        "Expected addsvc.Add/Sum operation"
-    );
-}
-
-#[test]
-#[serial_test::serial]
-fn test_grpc_call_method() {
-    if !grpcurl_available() {
-        eprintln!("Skipping gRPC call test because grpcurl is not installed");
-        return;
-    }
-
-    let _server = start_test_server("grpc", "ok");
-
-    let result = run_uxc(&[
-        &format!("http://{}", _server.addr),
-        "addsvc.Add/Sum",
-        "--input-json",
-        r#"{"a":1,"b":2}"#,
-    ]);
-
-    assert!(result.is_ok(), "Failed to call gRPC method: {:?}", result);
-
-    let output = result.unwrap();
-    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
-
-    assert_eq!(json["ok"], true);
-    assert_eq!(json["protocol"], "grpc");
-    assert!(json["data"]["v"] == 3 || json["data"]["v"] == "3");
-}
-
-#[test]
-#[serial_test::serial]
-fn test_grpc_call_unknown_method_fails() {
-    if !grpcurl_available() {
-        eprintln!("Skipping gRPC unknown method test because grpcurl is not installed");
-        return;
-    }
-
-    let _server = start_test_server("grpc", "ok");
-
-    let result = run_uxc(&[
-        &format!("http://{}", _server.addr),
-        "addsvc.Add/Unknown",
-        "--input-json",
-        r#"{"a":1,"b":2}"#,
-    ]);
-
-    assert!(
-        result.is_err(),
-        "Expected unknown gRPC method to fail, got success"
-    );
-}
-
-#[test]
-#[serial_test::serial]
-fn test_grpc_auth_required() {
-    let _server = start_test_server("grpc", "auth_required");
-
-    let result = run_uxc(&[&format!("http://{}", _server.addr), "-h"]);
-
-    assert!(
-        result.is_err(),
-        "Expected gRPC auth/reflection error, got success"
-    );
 }
 
 #[test]
@@ -1148,26 +1049,6 @@ fn test_jsonrpc_describe_operation() {
 
 #[test]
 #[serial_test::serial]
-fn test_grpc_describe_operation() {
-    let _server = start_test_server("grpc", "ok");
-
-    let result = run_uxc(&[&format!("http://{}", _server.addr), "addsvc.Add/Sum", "-h"]);
-
-    assert!(
-        result.is_ok(),
-        "Failed to describe gRPC operation: {:?}",
-        result
-    );
-
-    let output = result.unwrap();
-    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(json["ok"], true);
-    assert_eq!(json["protocol"], "grpc");
-    assert_eq!(json["data"]["operation_id"], "addsvc.Add/Sum");
-}
-
-#[test]
-#[serial_test::serial]
 fn test_mcp_http_describe_operation() {
     let _server = start_test_server("mcp-http", "ok");
     let endpoint = mcp_http_endpoint(&_server.addr);
@@ -1194,7 +1075,6 @@ fn test_mcp_http_describe_operation() {
 //   uxc-test-openapi-server timeout
 //   uxc-test-graphql-server timeout
 //   uxc-test-jsonrpc-server timeout
-//   uxc-test-grpc-server timeout
 //   uxc-test-mcp-http-server timeout
 //   uxc-test-mcp-stdio-server timeout
 // and then attempting to make requests with a short client timeout.

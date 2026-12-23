@@ -370,7 +370,6 @@ pub fn to_operation_summary(protocol: &str, op: &Operation) -> OperationSummary 
                 "field"
             }
         }
-        "grpc" => "rpc",
         "openapi" => "http_operation",
         "jsonrpc" => "rpc_method",
         _ => "operation",
@@ -713,10 +712,6 @@ mod tests {
         assert_eq!(
             to_operation_summary("mcp", &operation).protocol_kind,
             "tool"
-        );
-        assert_eq!(
-            to_operation_summary("grpc", &operation).protocol_kind,
-            "rpc"
         );
         assert_eq!(
             to_operation_summary("jsonrpc", &operation).protocol_kind,

@@ -4807,7 +4807,7 @@ impl DaemonRuntime {
                 )
                 .await;
             }
-        } else if matches!(protocol.as_str(), "jsonrpc" | "grpc" | "mcp") {
+        } else if matches!(protocol.as_str(), "jsonrpc" | "mcp") {
             meta.schema_involved = Some(true);
         }
 
@@ -9469,15 +9469,6 @@ fn protocol_from_cached_schema(schema: &Value) -> Option<ProtocolType> {
         return Some(ProtocolType::GraphQL);
     }
 
-    if schema
-        .get("protocol")
-        .and_then(|v| v.as_str())
-        .is_some_and(|p| p.eq_ignore_ascii_case("gRPC"))
-        || schema.get("services").is_some()
-    {
-        return Some(ProtocolType::GRpc);
-    }
-
     None
 }
 
@@ -9487,9 +9478,6 @@ fn adapter_from_protocol(protocol: ProtocolType, options: &DetectionOptions) -> 
             adapters::openapi::OpenAPIAdapter::new()
                 .with_schema_url_override(options.schema_url.clone())
                 .with_timeout(options.request_timeout),
-        ),
-        ProtocolType::GRpc => AdapterEnum::GRpc(
-            adapters::grpc::GrpcAdapter::new().with_timeout(options.request_timeout),
         ),
         ProtocolType::JsonRpc => AdapterEnum::JsonRpc(
             adapters::jsonrpc::JsonRpcAdapter::new()
@@ -9517,7 +9505,6 @@ fn inject_cache_if_supported(
     match adapter {
         adapters::AdapterEnum::OpenAPI(a) => adapters::AdapterEnum::OpenAPI(a.with_cache(cache)),
         adapters::AdapterEnum::GraphQL(a) => adapters::AdapterEnum::GraphQL(a.with_cache(cache)),
-        adapters::AdapterEnum::GRpc(a) => adapters::AdapterEnum::GRpc(a.with_cache(cache)),
         adapters::AdapterEnum::JsonRpc(a) => adapters::AdapterEnum::JsonRpc(a.with_cache(cache)),
         adapters::AdapterEnum::Mcp(a) => adapters::AdapterEnum::Mcp(a.with_cache(cache)),
     }
@@ -9535,7 +9522,6 @@ fn inject_auth_if_supported(
             adapters::AdapterEnum::GraphQL(a) => {
                 adapters::AdapterEnum::GraphQL(a.with_auth(profile))
             }
-            adapters::AdapterEnum::GRpc(a) => adapters::AdapterEnum::GRpc(a.with_auth(profile)),
             adapters::AdapterEnum::JsonRpc(a) => {
                 adapters::AdapterEnum::JsonRpc(a.with_auth(profile))
             }
@@ -9555,9 +9541,6 @@ fn inject_refresh_if_supported(
         }
         adapters::AdapterEnum::GraphQL(a) => {
             adapters::AdapterEnum::GraphQL(a.with_refresh_schema(refresh_schema))
-        }
-        adapters::AdapterEnum::GRpc(a) => {
-            adapters::AdapterEnum::GRpc(a.with_refresh_schema(refresh_schema))
         }
         adapters::AdapterEnum::JsonRpc(a) => {
             adapters::AdapterEnum::JsonRpc(a.with_refresh_schema(refresh_schema))
@@ -9579,7 +9562,6 @@ fn inject_timeout_if_supported(
         adapters::AdapterEnum::GraphQL(a) => {
             adapters::AdapterEnum::GraphQL(a.with_timeout(timeout))
         }
-        adapters::AdapterEnum::GRpc(a) => adapters::AdapterEnum::GRpc(a.with_timeout(timeout)),
         adapters::AdapterEnum::JsonRpc(a) => {
             adapters::AdapterEnum::JsonRpc(a.with_timeout(timeout))
         }
@@ -10207,7 +10189,6 @@ fn to_operation_summary(protocol: &str, op: &Operation) -> OperationSummary {
             }
         }
         "jsonrpc" => "rpc_method",
-        "grpc" => "rpc_method",
         "mcp" => "tool",
         _ => "operation",
     }

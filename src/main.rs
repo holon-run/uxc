@@ -1946,7 +1946,7 @@ fn infer_scheme_for_endpoint(input: &str) -> Option<&'static str> {
     let has_non_root_path = parsed.path() != "/";
     let has_explicit_port = parsed.port().is_some();
 
-    // host:port without path is ambiguous (could be gRPC/MCP/http); require explicit scheme.
+    // host:port without path is ambiguous; require explicit scheme.
     if has_explicit_port && !has_non_root_path && !is_local && !is_ip {
         return None;
     }
@@ -3835,10 +3835,6 @@ fn build_operation_invocation_examples(
 }
 
 fn select_operation_input_schema_for_examples(input_schema: &Value) -> Option<Value> {
-    if input_schema.get("kind").and_then(Value::as_str) == Some("grpc_message") {
-        return input_schema.get("schema").cloned();
-    }
-
     if input_schema.get("kind").and_then(Value::as_str) == Some("openrpc_method") {
         let params = input_schema.get("params").and_then(Value::as_array)?;
         let mut properties = serde_json::Map::new();
@@ -7931,7 +7927,7 @@ mod tests {
 
     #[test]
     fn skip_ambiguous_host_port_without_path() {
-        assert_eq!(infer_scheme_for_endpoint("grpcb.in:9000"), None);
+        assert_eq!(infer_scheme_for_endpoint("example.org:9000"), None);
     }
 
     #[test]

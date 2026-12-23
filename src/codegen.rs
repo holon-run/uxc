@@ -113,7 +113,6 @@ fn operation_kind(protocol: &str, operation_id: &str) -> String {
     match protocol {
         "openapi" => "execute".to_string(),
         "mcp" => "execute".to_string(),
-        "grpc" => "execute".to_string(),
         "graphql" => {
             if operation_id.starts_with("subscription/") {
                 "subscription".to_string()

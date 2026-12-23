@@ -950,72 +950,6 @@ pub fn temporary_auth_file_path(path: &std::path::Path) -> PathBuf {
     parent.join(format!(".{}.{}.{}.tmp", filename, pid, now))
 }
 
-pub fn auth_profile_to_metadata(
-    profile: &Profile,
-) -> Result<tonic::metadata::MetadataMap, anyhow::Error> {
-    use base64::Engine;
-
-    if matches!(profile.signer, Some(AuthSignerConfig::JwtBearerV1(_))) {
-        anyhow::bail!("jwt_bearer_v1 signer is only supported for HTTP-style requests");
-    }
-
-    let mut metadata = tonic::metadata::MetadataMap::new();
-
-    match profile.auth_type {
-        AuthType::Bearer | AuthType::OAuth => {
-            let value =
-                tonic::metadata::MetadataValue::try_from(&format!("Bearer {}", profile.api_key))
-                    .map_err(|_| {
-                        anyhow::anyhow!("Invalid token: contains invalid metadata characters")
-                    })?;
-            metadata.insert("authorization", value);
-        }
-        AuthType::ApiKey => {
-            for (name, value) in profile.resolved_api_key_headers()? {
-                let key =
-                    tonic::metadata::MetadataKey::from_bytes(name.as_bytes()).map_err(|_| {
-                        anyhow::anyhow!("Invalid metadata key '{}' for api_key auth", name)
-                    })?;
-                let value =
-                    tonic::metadata::MetadataValue::try_from(value.as_str()).map_err(|_| {
-                        anyhow::anyhow!(
-                            "Invalid API key value: contains invalid metadata characters"
-                        )
-                    })?;
-                metadata.insert(key, value);
-            }
-        }
-        AuthType::Basic => {
-            let parts: Vec<&str> = profile.api_key.splitn(2, ':').collect();
-            let creds = if parts.len() == 2 {
-                base64::engine::general_purpose::STANDARD
-                    .encode(format!("{}:{}", parts[0], parts[1]))
-            } else {
-                base64::engine::general_purpose::STANDARD.encode(format!("{}:", profile.api_key))
-            };
-            let value = tonic::metadata::MetadataValue::try_from(&format!("Basic {}", creds))
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "Invalid Basic auth credentials: contains invalid metadata characters"
-                    )
-                })?;
-            metadata.insert("authorization", value);
-        }
-    }
-
-    Ok(metadata)
-}
-
-/// Convert auth credential to tonic metadata map for gRPC.
-#[allow(dead_code)]
-pub fn auth_to_metadata(
-    auth_type: &AuthType,
-    api_key: &str,
-) -> Result<tonic::metadata::MetadataMap, anyhow::Error> {
-    let profile = Profile::new(api_key.to_string(), auth_type.clone());
-    auth_profile_to_metadata(&profile)
-}
-
 mod dirs {
     use std::path::PathBuf;
 
@@ -2016,25 +1950,6 @@ mod tests {
             claims["uri"],
             "GET api.coinbase.com/api/v3/brokerage/accounts"
         );
-    }
-
-    #[test]
-    fn auth_profile_to_metadata_rejects_jwt_bearer_signer() {
-        let mut profile = Profile::new(String::new(), AuthType::ApiKey);
-        profile.signer = Some(AuthSignerConfig::JwtBearerV1(JwtBearerSignerConfig {
-            algorithm: JwtSignerAlgorithm::Es256,
-            private_key_field: "private_key".to_string(),
-            header_typ: None,
-            header_kid_field: None,
-            expires_in_seconds: 60,
-            claims: JwtBearerClaimsConfig::default(),
-            request_claim: None,
-        }));
-
-        let err = auth_profile_to_metadata(&profile).unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("jwt_bearer_v1 signer is only supported for HTTP-style requests"));
     }
 
     #[test]

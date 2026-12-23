@@ -342,7 +342,7 @@ notes, and maintenance logs.
   <!-- mdorigin:index kind=article -->
 
 - [uxc](./uxc/)
-  Discover and call remote schema-exposed interfaces with UXC. Use when an agent or skill needs to list operations, inspect operation schemas, and execute OpenAPI, GraphQL, gRPC, MCP, or JSON-RPC calls via one CLI contract.
+  Discover and call remote schema-exposed interfaces with UXC. Use when an agent or skill needs to list operations, inspect operation schemas, and execute OpenAPI, GraphQL, MCP, or JSON-RPC calls via one CLI contract.
   <!-- mdorigin:index kind=article -->
 
 - [uxc-skill-creator](./uxc-skill-creator/)

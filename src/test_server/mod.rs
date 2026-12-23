@@ -5,7 +5,6 @@
 
 pub mod common;
 pub mod graphql;
-pub mod grpc;
 pub mod jsonrpc;
 pub mod mcp_http;
 pub mod mcp_stdio;
