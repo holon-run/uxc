@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-23
+
+### Added
+- Embed MCP without the CLI using `uxc-mcp`. Rust hosts can pool sessions,
+  call tools, and run independent `events/stream` subscriptions on one client.
+  Stdio subprocesses can start with a clean environment (#494, #497, #516, #519).
+- Use `uxc-client` for feature-gated OpenAPI, GraphQL, and JSON-RPC access
+  with optional HTTP origin binding (#501, #505).
+- Managed HTTP credentials can refresh once after a 401 response (#503).
+
+### Fixed
+- Preserve MCP event metadata, entity and operation keys, and the session ID
+  returned by Modern `server/discover` (#482, #513, #521).
+- Reject unsafe OpenAPI path parameter segments (#507).
+
 ### Changed
 - **Rust API:** `PollEventsResult::cursor` is now `Option<String>`. Missing and
   null checkpoints are `None`; strings (including `""`) are preserved in
@@ -584,7 +599,8 @@ This is the first published release in the 0.23 series. The 0.23.0 tag was retai
 
 ---
 
-[Unreleased]: https://github.com/holon-run/uxc/compare/v0.23.1...HEAD
+[Unreleased]: https://github.com/holon-run/uxc/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/holon-run/uxc/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/holon-run/uxc/compare/v0.22.0...v0.23.1
 [0.15.8]: https://github.com/holon-run/uxc/releases/tag/v0.15.8
 [0.15.7]: https://github.com/holon-run/uxc/releases/tag/v0.15.7

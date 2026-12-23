@@ -38,6 +38,9 @@ jobs:
         run: |
           bash scripts/release-check.sh "${GITHUB_REF_NAME}"
 
+      - name: Check Rust packages before releasing assets
+        run: cargo publish --locked --dry-run -p uxc-mcp -p uxc-client -p uxc
+
   build:
     name: Build ${{ matrix.target }}
     needs: verify
@@ -139,7 +142,7 @@ jobs:
           files: dist/*
 
   publish-crate:
-    name: Publish Crate
+    name: Publish Rust Crates
     needs: release
     runs-on: ubuntu-latest
     steps:
@@ -157,7 +160,7 @@ jobs:
             echo "CARGO_REGISTRY_TOKEN is not configured"
             exit 1
           fi
-          cargo publish --locked --token "${CARGO_REGISTRY_TOKEN}"
+          cargo publish --locked -p uxc-mcp -p uxc-client -p uxc
 
   publish-npm:
     name: Publish npm Package

@@ -1,6 +1,6 @@
 [package]
 name = "uxc"
-version = "0.23.1"
+version = "0.24.0"
 edition = "2021"
 authors = ["UXC Contributors"]
 description = "A unified CLI for discovering and invoking tools across OpenAPI, MCP, GraphQL, gRPC, and JSON-RPC"
@@ -90,8 +90,8 @@ tonic-prost = { version = "0.14", optional = true }
 prost-types = "0.14"
 
 # MCP and embedded protocol client crates
-uxc-mcp = { path = "crates/uxc-mcp" }
-uxc-client = { path = "crates/uxc-client" }
+uxc-mcp = { version = "=0.24.0", path = "crates/uxc-mcp" }
+uxc-client = { version = "=0.24.0", path = "crates/uxc-client" }
 
 [dev-dependencies]
 hyper = { version = "0.14", features = ["http1", "server", "stream", "tcp"] }

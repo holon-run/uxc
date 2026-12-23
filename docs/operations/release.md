@@ -5,9 +5,9 @@ This project uses tag-based automated releases.
 ## Prerequisites
 
 - GitHub repository secrets:
-  - `CARGO_REGISTRY_TOKEN` for crates.io publishing
+  - `CARGO_REGISTRY_TOKEN` with publish access to `uxc-mcp`, `uxc-client`, and `uxc`
+    (including permission to create new crates on their first release)
   - `HOMEBREW_TAP_TOKEN` for pushing formula updates to `holon-run/homebrew-tap`
-- crates.io package name is available (`uxc`)
 - npm package `@holon-run/uxc-daemon-client` already exists on npm
 - npm Trusted Publishing is configured for:
   - repository: `holon-run/uxc`
@@ -16,18 +16,22 @@ This project uses tag-based automated releases.
 ## Pre-release Checklist
 
 1. Ensure your working tree is clean.
-2. Update version in `Cargo.toml`, `Cargo.lock`, and `packages/uxc-daemon-client/package.json`.
+2. Update the version in all three workspace manifests, including exact versions
+   on internal dependencies, `Cargo.lock`, `packages/uxc-daemon-client/package.json`,
+   and `package-lock.json`.
 3. Move release notes from `CHANGELOG.md` `Unreleased` to `## [x.y.z]`.
 4. Run local verification:
 
 ```bash
 ./scripts/release-check.sh vX.Y.Z
+cargo publish --locked --dry-run -p uxc-mcp -p uxc-client -p uxc
 ```
 
 If you intentionally run checks before committing version/changelog changes, use:
 
 ```bash
 ./scripts/release-check.sh vX.Y.Z --allow-dirty
+cargo publish --locked --dry-run --allow-dirty -p uxc-mcp -p uxc-client -p uxc
 ```
 
 5. Commit and merge to `main`.
@@ -52,7 +56,7 @@ git push origin vX.Y.Z
    - `aarch64-apple-darwin`
 3. Generate `uxc-vX.Y.Z-checksums.txt`
 4. Create GitHub Release with all assets
-5. Publish crate to crates.io
+5. Publish `uxc-mcp`, `uxc-client`, and `uxc` to crates.io in dependency order
 6. Publish `@holon-run/uxc-daemon-client` to npm
 7. Update `holon-run/homebrew-tap` Formula
 
