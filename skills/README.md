@@ -86,6 +86,7 @@ notes, and maintenance logs.
 - [`mempool-space-openapi-skill`](mempool-space-openapi-skill/SKILL.md)
 - [`mexc-openapi-skill`](mexc-openapi-skill/SKILL.md)
 - [`moralis-openapi-skill`](moralis-openapi-skill/SKILL.md)
+- [`nano-rpc-openapi-skill`](nano-rpc-openapi-skill/SKILL.md)
 - [`near-jsonrpc-skill`](near-jsonrpc-skill/SKILL.md)
 - [`nodit-openapi-skill`](nodit-openapi-skill/SKILL.md)
 - [`okx-exchange-websocket-skill`](okx-exchange-websocket-skill/SKILL.md)
@@ -283,6 +284,10 @@ notes, and maintenance logs.
 
 - [moralis-openapi-skill](./moralis-openapi-skill/)
   Operate Moralis EVM wallet and token reads through UXC with a curated OpenAPI schema, API-key auth, and wallet-intelligence guardrails.
+  <!-- mdorigin:index kind=article -->
+
+- [nano-rpc-openapi-skill](./nano-rpc-openapi-skill/)
+  Operate Nano (XNO) node RPC reads (balances, account history, receivable blocks, block lookups) through UXC with a curated OpenAPI schema, a keyless public node, and read-only guardrails.
   <!-- mdorigin:index kind=article -->
 
 - [near-jsonrpc-skill](./near-jsonrpc-skill/)

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nano Node RPC"
+  short_description: "Operate Nano (XNO) balance, account history, receivable and block reads via UXC + curated OpenAPI schema"
+  default_prompt: "Use $nano-rpc-openapi-skill to discover and execute read-only Nano (XNO) node RPC calls through UXC against a keyless public node, with raw-unit and error-field guardrails."
