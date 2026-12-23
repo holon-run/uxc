@@ -1,6 +1,6 @@
 [package]
 name = "uxc-mcp"
-version = "0.23.1"
+version = "0.24.0"
 edition = "2021"
 description = "Dependency-light in-process MCP client for stdio and Streamable HTTP"
 license = "MIT"

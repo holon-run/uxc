@@ -1,6 +1,6 @@
 [package]
 name = "uxc-client"
-version = "0.23.1"
+version = "0.24.0"
 edition = "2021"
 description = "Embedder-friendly, feature-gated OpenAPI, GraphQL, and JSON-RPC client library without CLI/store/gRPC coupling"
 license = "MIT"
@@ -25,7 +25,7 @@ thiserror = "1.0"
 tokio = { version = "1.35", features = ["fs", "sync", "time", "macros", "rt"] }
 tracing = "0.1"
 url = "2.4"
-uxc-mcp = { path = "../uxc-mcp" }
+uxc-mcp = { version = "=0.24.0", path = "../uxc-mcp" }
 
 [dev-dependencies]
 mockito = "1.2"
