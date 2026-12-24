@@ -1,6 +1,6 @@
 //! Schema caching module for improved performance
 //!
-//! Provides filesystem-based caching for schemas across all protocols (OpenAPI, gRPC, GraphQL, MCP).
+//! Provides filesystem-based caching for schemas across all supported protocols.
 //! Cache is stored in ~/.uxc/cache/schemas/ with TTL-based expiration.
 
 mod config;

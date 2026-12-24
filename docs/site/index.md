@@ -8,7 +8,7 @@ summary: One CLI for tools across protocols.
 One CLI for tools across protocols.
 
 UXC helps agents and automation discover and invoke APIs and tools across
-OpenAPI, MCP, GraphQL, gRPC, and JSON-RPC through one consistent workflow.
+OpenAPI, MCP, GraphQL, and JSON-RPC through one consistent workflow.
 
 ## Start Here
 

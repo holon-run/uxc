@@ -18,15 +18,6 @@ uxc petstore3.swagger.io/api/v3 -h
 uxc countries.trevorblades.com -h
 ```
 
-## gRPC
-
-- Plaintext: `grpcb.in:9000`
-- TLS: `grpcb.in:9001`
-
-```bash
-uxc grpcb.in:9000 -h
-```
-
 ## MCP HTTP
 
 - Endpoint: `https://mcp.deepwiki.com/mcp`

@@ -160,7 +160,7 @@ Fixes #42
 
 Use the same convention as commit messages:
 ```
-feat: add gRPC reflection support
+feat: add OpenRPC schema discovery
 ```
 
 ### PR Description

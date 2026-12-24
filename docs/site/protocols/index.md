@@ -7,13 +7,11 @@ UXC presents multiple protocol families through one top-level CLI contract.
 - OpenAPI / Swagger
 - [MCP over HTTP and stdio](./mcp.md)
 - GraphQL introspection and execution
-- gRPC reflection-based discovery and unary invocation
 - JSON-RPC with OpenRPC-style discovery
 
 ## Operation Naming
 
 - OpenAPI: `method:/path`
-- gRPC: `Service/Method`
 - GraphQL: `query/name` or `mutation/name`
 - MCP: tool name
 - JSON-RPC: method name
@@ -40,7 +38,7 @@ feel consistent across them.
   <!-- mdorigin:index kind=article -->
 
 - [Embedded Rust MCP client](./embedded-mcp.md)
-  Rust applications can depend directly on `uxc-mcp` to use MCP in process on a Tokio runtime. This does not pull in the UXC CLI, daemon, SQLite, or gRPC. Streamable HTTP supports HTTPS via rustls without depending on the root `uxc` crate. Existing users of `uxc::mcp` can continue to use that API.
+  Rust applications can depend directly on `uxc-mcp` to use MCP in process on a Tokio runtime. This does not pull in the UXC CLI, daemon, or SQLite. Streamable HTTP supports HTTPS via rustls without depending on the root `uxc` crate. Existing users of `uxc::mcp` can continue to use that API.
   <!-- mdorigin:index kind=article -->
 
 - [MCP](./mcp.md)

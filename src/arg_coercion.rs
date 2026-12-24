@@ -92,16 +92,6 @@ fn normalize_operation_schema(
             strict_unknown_fields: false,
             enforce_required_fields: true,
         }),
-        ProtocolType::GRpc => detail
-            .input_schema
-            .as_ref()
-            .and_then(|schema| schema.get("schema"))
-            .cloned()
-            .map(|schema| NormalizedSchema {
-                root: schema,
-                strict_unknown_fields: false,
-                enforce_required_fields: true,
-            }),
         ProtocolType::JsonRpc => normalize_jsonrpc_schema(detail),
         ProtocolType::OpenAPI => normalize_openapi_schema(detail),
     }

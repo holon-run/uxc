@@ -46,7 +46,7 @@ pub struct CacheEntry {
     /// ETag for validation (optional)
     pub etag: Option<String>,
 
-    /// Protocol type (openapi, grpc, graphql, mcp)
+    /// Protocol type (openapi, graphql, mcp, jsonrpc)
     pub protocol: String,
 }
 
@@ -291,9 +291,7 @@ impl SchemaCache {
     fn detect_protocol(&self, url: &str) -> String {
         let lower = url.to_lowercase();
 
-        if lower.contains("grpc") || lower.starts_with("grpc://") {
-            "grpc".to_string()
-        } else if lower.contains("graphql") || lower.ends_with("/graphql") {
+        if lower.contains("graphql") || lower.ends_with("/graphql") {
             "graphql".to_string()
         } else if lower.contains("mcp") || lower.contains("model-context-protocol") {
             "mcp".to_string()
@@ -671,7 +669,6 @@ mod tests {
             cache.detect_protocol("https://api.example.com/openapi.json"),
             "openapi"
         );
-        assert_eq!(cache.detect_protocol("grpc://api.example.com"), "grpc");
         assert_eq!(
             cache.detect_protocol("https://api.example.com/graphql"),
             "graphql"

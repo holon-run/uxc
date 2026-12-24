@@ -74,16 +74,6 @@ jobs:
       - name: Install jq
         run: sudo apt-get update && sudo apt-get install -y jq
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.22"
-
-      - name: Install grpcurl
-        run: |
-          go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v1.9.1
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
       - name: Setup Node
         uses: actions/setup-node@v6.4.0
         with:
@@ -217,69 +207,6 @@ jobs:
           done
 
           echo "=== GraphQL smoke tests passed ==="
-
-      - name: gRPC smoke
-        shell: bash
-        run: |
-          set -euo pipefail
-          UXC=target/release/uxc
-
-          echo "=== Testing gRPC endpoint: grpcb.in:9000 ==="
-
-          # Host help (operation discovery) with retry
-          for attempt in {1..3}; do
-            echo "Attempt $attempt/3: Fetching host help..."
-            if OUTPUT=$("$UXC" grpcb.in:9000 -h 2>&1); then
-              if echo "$OUTPUT" | jq -e '.ok == true and .kind == "host_help" and any(.data.operations[]; .operation_id == "addsvc.Add/Sum")' >/dev/null; then
-                echo "✓ Host help succeeded"
-                break
-              else
-                echo "✗ Host help returned unexpected output:"
-                echo "$OUTPUT" | jq '.'
-              fi
-            else
-              echo "✗ Host help failed with exit code $?:"
-              echo "$OUTPUT"
-            fi
-
-            if [[ "$attempt" -eq 3 ]]; then
-              echo "=== gRPC host help test failed after 3 attempts ==="
-              echo "Last output:"
-              echo "$OUTPUT" | jq '.' || echo "$OUTPUT"
-              exit 1
-            fi
-            echo "Retrying in 3 seconds..."
-            sleep 3
-          done
-
-          # Call operation with retry
-          for attempt in {1..3}; do
-            echo "Attempt $attempt/3: Calling addsvc.Add/Sum..."
-            if OUTPUT=$("$UXC" grpcb.in:9000 addsvc.Add/Sum '{"a":1,"b":2}' 2>&1); then
-              if echo "$OUTPUT" | jq -e '.ok == true and .protocol == "grpc" and .data.v == "3"' >/dev/null; then
-                echo "✓ Call operation succeeded"
-                echo "Result: 1 + 2 = $(jq -r '.data.v' <<<"$OUTPUT")"
-                break
-              else
-                echo "✗ Call operation returned unexpected output:"
-                echo "$OUTPUT" | jq '.'
-              fi
-            else
-              echo "✗ Call operation failed with exit code $?:"
-              echo "$OUTPUT"
-            fi
-
-            if [[ "$attempt" -eq 3 ]]; then
-              echo "=== gRPC call test failed after 3 attempts ==="
-              echo "Last output:"
-              echo "$OUTPUT" | jq '.' || echo "$OUTPUT"
-              exit 1
-            fi
-            echo "Retrying in 3 seconds..."
-            sleep 3
-          done
-
-          echo "=== gRPC smoke tests passed ==="
 
       - name: MCP HTTP smoke
         shell: bash
@@ -416,7 +343,6 @@ jobs:
           echo "These tests verify compatibility with real public APIs:"
           echo "  - OpenAPI: https://petstore3.swagger.io/api/v3"
           echo "  - GraphQL: https://countries.trevorblades.com/"
-          echo "  - gRPC: grpcb.in:9000"
           echo "  - MCP HTTP: https://mcp.deepwiki.com/mcp"
           echo "  - MCP stdio: @modelcontextprotocol/server-filesystem"
           echo ""

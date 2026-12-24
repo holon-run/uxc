@@ -2,7 +2,7 @@
 name = "uxc-client"
 version = "0.24.0"
 edition = "2021"
-description = "Embedder-friendly, feature-gated OpenAPI, GraphQL, and JSON-RPC client library without CLI/store/gRPC coupling"
+description = "Embedder-friendly, feature-gated OpenAPI, GraphQL, and JSON-RPC client library without CLI/store coupling"
 license = "MIT"
 repository = "https://github.com/holon-run/uxc"
 

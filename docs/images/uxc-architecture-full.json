@@ -134,17 +134,6 @@
         "strokeWidth": 2
       },
       "targetNodeId": "jsonrpc"
-    },
-    {
-      "id": "e12",
-      "sourceNodeId": "adapters",
-      "style": {
-        "opacity": 100,
-        "strokeColor": "#0f172a",
-        "strokeStyle": "solid",
-        "strokeWidth": 2
-      },
-      "targetNodeId": "grpc"
     }
   ],
   "nodes": [
@@ -264,7 +253,7 @@
         "textColor": "#0f172a"
       },
       "width": 260,
-      "x": 40,
+      "x": 190,
       "y": 780
     },
     {
@@ -281,7 +270,7 @@
         "textColor": "#0f172a"
       },
       "width": 260,
-      "x": 340,
+      "x": 490,
       "y": 780
     },
     {
@@ -298,7 +287,7 @@
         "textColor": "#0f172a"
       },
       "width": 260,
-      "x": 640,
+      "x": 790,
       "y": 780
     },
     {
@@ -315,24 +304,7 @@
         "textColor": "#0f172a"
       },
       "width": 260,
-      "x": 940,
-      "y": 780
-    },
-    {
-      "height": 120,
-      "id": "grpc",
-      "kind": "external",
-      "label": "gRPC",
-      "style": {
-        "backgroundColor": "#e2e8f0",
-        "fillStyle": "solid",
-        "opacity": 100,
-        "roughness": 1,
-        "strokeColor": "#475569",
-        "textColor": "#0f172a"
-      },
-      "width": 260,
-      "x": 1240,
+      "x": 1090,
       "y": 780
     }
   ],

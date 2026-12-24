@@ -18,7 +18,7 @@ Keep the candidate list explicit in working notes.
 Use both external signals and runtime probing:
 
 1. Search official docs or repository README for:
-   - protocol type (MCP, OpenAPI, GraphQL, gRPC, JSON-RPC)
+   - protocol type (MCP, OpenAPI, GraphQL, JSON-RPC)
    - canonical endpoint path
    - authentication requirements
 2. Probe each endpoint candidate:

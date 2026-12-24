@@ -857,9 +857,6 @@ function selectOperationInputSchema(inputSchema: unknown): unknown {
     return undefined;
   }
   const obj = inputSchema as Record<string, unknown>;
-  if (obj.kind === "grpc_message" && typeof obj.schema === "object") {
-    return obj.schema;
-  }
   if (obj.kind === "openrpc_method" && Array.isArray(obj.params)) {
     const properties: Record<string, unknown> = {};
     const required: string[] = [];

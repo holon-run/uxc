@@ -3,7 +3,7 @@
 ## Project Structure & Module Organization
 - `src/main.rs`: CLI entrypoint, argument parsing, and command routing.
 - `src/lib.rs`: public exports and shared crate surface.
-- `src/adapters/`: protocol implementations (`openapi`, `graphql`, `grpc`, `mcp`).
+- `src/adapters/`: protocol implementations (`openapi`, `graphql`, `jsonrpc`, `mcp`).
 - `src/auth/`, `src/cache/`, `src/error.rs`, `src/output.rs`, `src/protocol.rs`: cross-cutting modules.
 - `tests/`: integration and regression tests (for example, `auth_integration_test.rs`, `cli_help_regression_test.rs`).
 - `docs/site/`: public documentation site content served via `mdorigin`.

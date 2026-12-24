@@ -12,7 +12,7 @@
 [![Rust](https://img.shields.io/badge/rust-1.83%2B-orange.svg)](https://www.rust-lang.org)
 
 UXC 为 Agent 和自动化程序提供一致的方式，用来发现并调用
-OpenAPI、MCP、GraphQL、gRPC 和 JSON-RPC 上的 API 与工具。
+OpenAPI、MCP、GraphQL 和 JSON-RPC 上的 API 与工具。
 
 从 discovery 到结构化调用，UXC 试图让不同协议遵循一致的调用路径，
 并在背后处理认证、输出格式和协议相关差异。
@@ -96,7 +96,7 @@ UXC 的取舍，是用跨 provider、跨协议的共享接口来换取统一的�
 ### MCP-only tool calling
 
 MCP 是很重要的一部分生态，但很多有价值的系统仍然通过
-OpenAPI、GraphQL、gRPC 或 JSON-RPC 暴露能力。
+OpenAPI、GraphQL 或 JSON-RPC 暴露能力。
 
 UXC 的目标，是把 MCP 和这些相邻协议统一到一起，而不是只停留在
 MCP-only workflow。
@@ -119,7 +119,6 @@ UXC 目前通过同一套 CLI 契约支持这些协议族：
 - OpenAPI / Swagger
 - MCP（HTTP 和 stdio）
 - GraphQL introspection 与执行
-- 基于 reflection 的 gRPC 发现与 unary 调用
 - 基于 OpenRPC 风格发现的 JSON-RPC
 
 相关运行时能力还包括：

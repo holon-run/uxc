@@ -132,48 +132,6 @@ fn test_auth_apply_to_request_basic() {
 }
 
 #[test]
-fn test_auth_to_metadata_bearer() {
-    let metadata = uxc::auth::auth_to_metadata(&AuthType::Bearer, "test-token")
-        .expect("Failed to create metadata");
-
-    let auth_value = metadata
-        .get("authorization")
-        .expect("Authorization header not found");
-    assert_eq!(auth_value, "Bearer test-token");
-}
-
-#[test]
-fn test_auth_to_metadata_api_key() {
-    let metadata = uxc::auth::auth_to_metadata(&AuthType::ApiKey, "test-api-key")
-        .expect("Failed to create metadata");
-
-    let api_key_value = metadata
-        .get("x-api-key")
-        .expect("x-api-key header not found");
-    assert_eq!(api_key_value, "test-api-key");
-}
-
-#[test]
-fn test_auth_to_metadata_basic() {
-    let metadata = uxc::auth::auth_to_metadata(&AuthType::Basic, "user:password")
-        .expect("Failed to create metadata");
-
-    // "user:password" Base64-encoded is "dXNlcjpwYXNzd29yZA=="
-    let auth_value = metadata
-        .get("authorization")
-        .expect("Authorization header not found");
-    assert_eq!(auth_value, "Basic dXNlcjpwYXNzd29yZA==");
-}
-
-#[test]
-fn test_auth_to_metadata_invalid_token() {
-    // Test with invalid metadata characters (e.g., newline)
-    let result = uxc::auth::auth_to_metadata(&AuthType::Bearer, "test\n token");
-
-    assert!(result.is_err());
-}
-
-#[test]
 fn test_auth_apply_profile_to_request_api_key_custom_headers() {
     use reqwest::Client;
 

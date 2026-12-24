@@ -3,7 +3,7 @@ name = "uxc"
 version = "0.24.0"
 edition = "2021"
 authors = ["UXC Contributors"]
-description = "A unified CLI for discovering and invoking tools across OpenAPI, MCP, GraphQL, gRPC, and JSON-RPC"
+description = "A unified CLI for discovering and invoking tools across OpenAPI, MCP, GraphQL, and JSON-RPC"
 license = "MIT"
 repository = "https://github.com/holon-run/uxc"
 homepage = "https://github.com/holon-run/uxc"
@@ -82,12 +82,8 @@ openapiv3 = "1.0"
 # GraphQL Support
 graphql_client = "0.13"
 
-# gRPC Support
-tonic = "0.14"
+# Protocol message encoding used by Feishu subscriptions
 prost = "0.14"
-tonic-reflection = { version = "0.14", default-features = false, features = ["server"] }
-tonic-prost = { version = "0.14", optional = true }
-prost-types = "0.14"
 
 # MCP and embedded protocol client crates
 uxc-mcp = { version = "=0.24.0", path = "crates/uxc-mcp" }
@@ -135,7 +131,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-test-server = ["axum", "tonic-prost"]
+test-server = ["axum"]
 
 
 [profile.release]
@@ -143,11 +139,6 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
-
-[[bin]]
-name = "uxc-test-grpc-server"
-path = "src/bin/uxc-test-grpc-server.rs"
-required-features = ["test-server"]
 
 [[bin]]
 name = "uxc-test-mcp-http-server"

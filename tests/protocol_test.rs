@@ -1,7 +1,7 @@
 //! Protocol routing and detection tests
 //!
 //! This test module comprehensively covers:
-//! - Protocol detection for each supported protocol (MCP, GraphQL, OpenAPI, JSON-RPC, gRPC)
+//! - Protocol detection for each supported protocol (MCP, GraphQL, OpenAPI, JSON-RPC)
 //! - Adapter retrieval with and without options
 //! - Detection order verification
 //! - Error paths and edge cases
@@ -842,7 +842,6 @@ fn test_detection_options_schema_url_some() {
 #[test]
 fn test_protocol_type_as_str() {
     assert_eq!(ProtocolType::OpenAPI.as_str(), "openapi");
-    assert_eq!(ProtocolType::GRpc.as_str(), "grpc");
     assert_eq!(ProtocolType::JsonRpc.as_str(), "jsonrpc");
     assert_eq!(ProtocolType::Mcp.as_str(), "mcp");
     assert_eq!(ProtocolType::GraphQL.as_str(), "graphql");

@@ -22,17 +22,6 @@ uxc countries.trevorblades.com -h
 uxc countries.trevorblades.com query/country code=US
 ```
 
-## gRPC
-
-- Endpoint: `grpcb.in:9000` (plaintext), `grpcb.in:9001` (TLS)
-- Prerequisite: `grpcurl` installed
-- Check:
-
-```bash
-uxc grpcb.in:9000 -h
-uxc grpcb.in:9000 addsvc.Add/Sum a=1 b=2
-```
-
 ## MCP (HTTP)
 
 - Endpoint: `mcp.deepwiki.com/mcp`

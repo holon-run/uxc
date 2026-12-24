@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reject unsafe OpenAPI path parameter segments (#507).
 
 ### Changed
+- **Breaking (CLI and Rust API):** UXC no longer discovers or invokes gRPC
+  services. Use a dedicated gRPC client for those endpoints. Rust callers
+  must remove references to `adapters::grpc`, the `GRpc` variants of
+  `ProtocolType` and `AdapterEnum`, and the gRPC metadata helpers.
 - **Rust API:** `PollEventsResult::cursor` is now `Option<String>`. Missing and
   null checkpoints are `None`; strings (including `""`) are preserved in
   `Some`. Use the returned option directly where callers previously wrapped
