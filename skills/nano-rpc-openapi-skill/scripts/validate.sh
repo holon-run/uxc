@@ -25,11 +25,21 @@ for file in "${SKILL_FILE}" "${OPENAI_FILE}" "${USAGE_FILE}" "${SCHEMA_FILE}"; d
 done
 
 jq -e '.openapi and .paths and .components' "${SCHEMA_FILE}" >/dev/null 2>&1 || fail 'invalid OpenAPI schema JSON or missing .openapi/.paths/.components'
-jq -e '.paths["/proxy"].post.requestBody.content["application/json"].schema.oneOf | length == 9' "${SCHEMA_FILE}" >/dev/null 2>&1 || fail 'OpenAPI schema missing the nine read-only action variants on post:/proxy'
-for action in block_count version account_balance account_info account_history receivable block_info account_key account_representative; do
-  jq -e --arg a "${action}" '[.components.schemas[] | .properties.action.enum[0]] | index($a)' "${SCHEMA_FILE}" >/dev/null 2>&1 || fail "OpenAPI schema missing action: ${action}"
-done
-if jq -e '[.components.schemas[] | .properties.action.enum[0]] | map(select(test("^(send|receive|process|work_generate|wallet_)"))) | length > 0' "${SCHEMA_FILE}" >/dev/null 2>&1; then
+# Every action value the post:/proxy body accepts: all enum values of every schema
+# its oneOf references. Comparing the whole list to the nine read-only Nano (XNO) RPC actions
+# catches an extra or misspelled value anywhere in an enum, not only in enum[0],
+# and a oneOf entry that is not a resolvable $ref.
+EXPECTED_ACTIONS='["account_balance","account_history","account_info","account_key","account_representative","block_count","block_info","receivable","version"]'
+ACTIONS_JQ='.components.schemas as $s
+  | [.paths["/proxy"].post.requestBody.content["application/json"].schema.oneOf[]
+     | (."$ref" // "" | ltrimstr("#/components/schemas/")) as $name
+     | ($s[$name].properties.action.enum // [null])[]]'
+actions="$(jq -c "${ACTIONS_JQ}" "${SCHEMA_FILE}" 2>/dev/null)" || fail 'cannot read the action variants on post:/proxy'
+jq -e '.paths["/proxy"].post.requestBody.content["application/json"].schema.oneOf | length == 9' "${SCHEMA_FILE}" >/dev/null 2>&1 || fail 'OpenAPI schema must have exactly nine action variants on post:/proxy'
+if ! jq -e -n --argjson got "${actions}" --argjson want "${EXPECTED_ACTIONS}" '$got | sort == $want' >/dev/null; then
+  fail "post:/proxy actions must be exactly the nine read-only actions ${EXPECTED_ACTIONS}, got ${actions}"
+fi
+if jq -e '[.components.schemas[] | .properties.action.enum // [] | .[] | strings] | map(select(test("^(send|receive|process|work_generate|wallet_)"))) | length > 0' "${SCHEMA_FILE}" >/dev/null 2>&1; then
   fail 'OpenAPI schema must not expose write actions'
 fi
 
