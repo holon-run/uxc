@@ -2018,17 +2018,11 @@ impl McpHttpTransport {
         capabilities: &JsonValue,
     ) -> Result<JsonValue> {
         let modern = self.protocol_context.era == McpProtocolEra::Modern;
-        let mut headers = Vec::new();
-        if modern
-            && method == "events/poll"
-            && params["arguments"]
-                .as_object()
-                .is_some_and(|obj| !obj.is_empty())
-        {
-            let name = params["name"].as_str().context("Missing event name")?;
-            let mappings = self.event_header_mappings(name, capabilities).await?;
-            headers = Self::argument_headers(mappings, params.get("arguments"))?;
-        }
+        let headers = if modern && method == "events/poll" {
+            self.event_param_headers(&params, capabilities).await?
+        } else {
+            Vec::new()
+        };
         let mut result = self
             .send_request_with_custom_headers_and_capabilities(
                 method,
@@ -2051,6 +2045,24 @@ impl McpHttpTransport {
             }
         }
         Ok(result)
+    }
+
+    /// `Mcp-Param-*` headers for an `events/poll` or `events/stream` request,
+    /// from the event type's `x-mcp-header` annotations.
+    async fn event_param_headers(
+        &self,
+        params: &JsonValue,
+        capabilities: &JsonValue,
+    ) -> Result<Vec<(HeaderName, HeaderValue)>> {
+        if !params["arguments"]
+            .as_object()
+            .is_some_and(|obj| !obj.is_empty())
+        {
+            return Ok(Vec::new());
+        }
+        let name = params["name"].as_str().context("Missing event name")?;
+        let mappings = self.event_header_mappings(name, capabilities).await?;
+        Self::argument_headers(mappings, params.get("arguments"))
     }
 
     // Fetch descriptors only when there are arguments that could require routing
@@ -2409,6 +2421,7 @@ impl McpHttpTransport {
             bail!("events/stream requires modern MCP");
         }
         self.maybe_refresh_auth_token().await?;
+        let headers = self.event_param_headers(&params, capabilities).await?;
 
         let id = {
             let mut next_id = self.next_id.lock().await;
@@ -2426,13 +2439,13 @@ impl McpHttpTransport {
             method: "events/stream".to_string(),
             params,
         };
-        let mut response = self.send_jsonrpc_request(&request, &[]).await?;
+        let mut response = self.send_jsonrpc_request(&request, &headers).await?;
         if !self.embedded
             && response.status() == reqwest::StatusCode::UNAUTHORIZED
             && self.is_refreshable_profile().await
         {
             self.force_refresh_auth_token().await?;
-            response = self.send_jsonrpc_request(&request, &[]).await?;
+            response = self.send_jsonrpc_request(&request, &headers).await?;
         }
         let status = response.status();
         if self.embedded && matches!(status.as_u16(), 401 | 403) {
