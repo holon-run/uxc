@@ -88,7 +88,8 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path examples/embedded-mcp/C
 ### Error classification
 
 `McpError` does not expose raw remote diagnostics, credentials, URLs, or
-response bodies. `McpError::Remote` carries classified response metadata in
+response bodies, except for the untrusted `events/stream` rejection message
+described below. `McpError::Remote` carries classified response metadata in
 `McpRemoteFailure`; use the following accessors on `McpError` rather than
 matching the old variants to classify remote failures:
 
@@ -105,6 +106,14 @@ matching the old variants to classify remote failures:
 | Expired HTTP session | `Remote`; `is_disconnected()` is true and `http_status()` reports 404. Subsequent calls on the unusable client return `Disconnected` without remote metadata. |
 | JSON-RPC error response | `Remote` if it carries a valid category or captured HTTP status; otherwise `Protocol` with the numeric code. Read the code with `json_rpc_code()` in either case. |
 | Invalid response without classified remote metadata, or local timeout | Respectively `Protocol` without a JSON-RPC code, or `Timeout`. |
+
+One accessor returns raw server text. `stream_rejection_message()` returns
+the untrusted `error.message` when the server rejected an `events/stream`
+request before the active confirmation (`Some`, empty when the server sent an
+empty message), and `None` for every other failure. The text is
+server-controlled and may contain credentials. `Debug` and `Display` never
+include it, and the error classification is unchanged. Sanitize it (a single
+line, credentials redacted, bounded length) before displaying or storing it.
 
 ## Events: caller-owned scheduling and cursors
 

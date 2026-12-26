@@ -111,6 +111,7 @@ pub struct McpRemoteFailure {
     pub(crate) structured: Option<McpStructuredRemoteError>,
     pub(crate) http_status: Option<u16>,
     pub(crate) session_expired: bool,
+    pub(crate) message: Option<McpStreamRejectionMessage>,
 }
 
 impl std::error::Error for McpRemoteFailure {}
@@ -133,6 +134,7 @@ impl McpRemoteFailure {
             structured,
             http_status: status.map(|status| status.as_u16()),
             session_expired: false,
+            message: None,
         }
     }
 
@@ -143,7 +145,42 @@ impl McpRemoteFailure {
             structured: None,
             http_status: Some(status.as_u16()),
             session_expired,
+            message: None,
         }
+    }
+
+    /// Retain the untrusted `error.message` of an `events/stream` request
+    /// the server rejected before the active confirmation.
+    pub(crate) fn with_stream_rejection_message(mut self, message: &str) -> Self {
+        self.message = Some(McpStreamRejectionMessage::new(message));
+        self
+    }
+}
+
+/// Untrusted `error.message` from an `events/stream` request that the server
+/// rejected before the active confirmation.
+///
+/// The text is server-controlled and may carry credentials. It is omitted
+/// from `Debug` and `Display`; read it only through
+/// [`McpError::stream_rejection_message`](crate::McpError::stream_rejection_message)
+/// and sanitize it before display or storage.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpStreamRejectionMessage(String);
+
+impl McpStreamRejectionMessage {
+    pub(crate) fn new(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for McpStreamRejectionMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpStreamRejectionMessage")
+            .finish_non_exhaustive()
     }
 }
 

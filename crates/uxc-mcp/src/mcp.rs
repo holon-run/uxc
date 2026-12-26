@@ -26,7 +26,9 @@ pub use events_stream::{
 
 use crate::auth_handle::HttpAuthHandle;
 use crate::error::TransportFailure;
-pub use crate::error::{McpRemoteErrorScope, McpRemoteFailure, McpStructuredRemoteError};
+pub use crate::error::{
+    McpRemoteErrorScope, McpRemoteFailure, McpStreamRejectionMessage, McpStructuredRemoteError,
+};
 use crate::http_transport::{managed_credentials_are_usable, McpHttpTransport};
 use crate::profile::Profile;
 use crate::stdio_client::McpStdioClient;
@@ -155,6 +157,9 @@ impl McpConnectOptions {
 }
 
 /// Redacted client error. No raw adapter error, URL, or response is retained.
+/// The only server text kept is the untrusted `error.message` of an
+/// `events/stream` request rejected before the active confirmation, and it is
+/// available only through [`McpError::stream_rejection_message`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum McpError {
@@ -175,6 +180,10 @@ pub enum McpError {
     Protocol {
         /// Numeric JSON-RPC error code, if available.
         json_rpc_code: Option<i64>,
+        /// Untrusted `error.message` when an `events/stream` request was
+        /// rejected before the active confirmation; `None` otherwise. Read it
+        /// with [`McpError::stream_rejection_message`].
+        message: Option<McpStreamRejectionMessage>,
     },
     /// An embedded response carried a category or an observed HTTP status.
     #[error("{0}")]
@@ -200,7 +209,7 @@ impl McpError {
     /// Numeric code from the JSON-RPC response envelope, if available.
     pub fn json_rpc_code(&self) -> Option<i64> {
         match self {
-            Self::Protocol { json_rpc_code } => *json_rpc_code,
+            Self::Protocol { json_rpc_code, .. } => *json_rpc_code,
             Self::Remote(failure) => failure.json_rpc_code,
             _ => None,
         }
@@ -249,9 +258,26 @@ impl McpError {
             || matches!(self, Self::Remote(failure) if failure.session_expired)
     }
 
+    /// The untrusted `error.message` when the server rejected an
+    /// `events/stream` request before the active confirmation. The string is
+    /// empty when the server sent an empty message. `None` for every other
+    /// failure, including rejections of regular requests.
+    ///
+    /// The text is server-controlled: sanitize it (strip control characters,
+    /// redact credentials, bound the length) before display or storage.
+    pub fn stream_rejection_message(&self) -> Option<&str> {
+        match self {
+            Self::Protocol { message, .. } => message.as_ref(),
+            Self::Remote(failure) => failure.message.as_ref(),
+            _ => None,
+        }
+        .map(McpStreamRejectionMessage::as_str)
+    }
+
     pub(super) fn protocol() -> Self {
         Self::Protocol {
             json_rpc_code: None,
+            message: None,
         }
     }
 
@@ -267,6 +293,7 @@ impl McpError {
             Ok(failure) => {
                 return Self::Protocol {
                     json_rpc_code: failure.json_rpc_code,
+                    message: failure.message,
                 };
             }
             Err(err) => err,
@@ -286,6 +313,7 @@ impl McpError {
                 }
                 TransportFailure::Rpc(code) => Self::Protocol {
                     json_rpc_code: Some(*code),
+                    message: None,
                 },
             };
         }

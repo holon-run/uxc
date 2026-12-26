@@ -744,7 +744,8 @@ async fn failed_handshake_timeout_disconnect_and_delete_fallback() {
     assert_eq!(
         err,
         McpError::Protocol {
-            json_rpc_code: None
+            json_rpc_code: None,
+            message: None
         }
     );
     verify_redacted(&err);
