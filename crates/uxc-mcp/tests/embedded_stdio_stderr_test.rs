@@ -113,7 +113,8 @@ async fn embedded_poll_failure_logs_only_stderr_metadata_at_debug_and_trace() {
         assert_eq!(
             err,
             McpError::Protocol {
-                json_rpc_code: Some(-32000)
+                json_rpc_code: Some(-32000),
+                message: None
             }
         );
         assert!(err.to_string().contains("-32000"));

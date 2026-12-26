@@ -330,9 +330,16 @@ fn end_to_error(reason: &EventStreamEndReason) -> McpError {
         EventStreamEndReason::Overflow => McpError::from_transport(anyhow::anyhow!(
             "events/stream buffer overflowed before the active confirmation"
         )),
-        EventStreamEndReason::Rejected { code, data, .. } => {
-            McpError::from_transport(McpRemoteFailure::rpc(*code, data.as_ref(), None).into())
-        }
+        EventStreamEndReason::Rejected {
+            code,
+            message,
+            data,
+            ..
+        } => McpError::from_transport(
+            McpRemoteFailure::rpc(*code, data.as_ref(), None)
+                .with_stream_rejection_message(message)
+                .into(),
+        ),
     }
 }
 

@@ -561,7 +561,8 @@ async fn pooled_events_propagate_errors_without_replaying_sent_requests() {
         .await
         .unwrap_err(),
         McpError::Protocol {
-            json_rpc_code: Some(-32602)
+            json_rpc_code: Some(-32602),
+            message: None
         }
     );
     assert_eq!(pool.list_sessions().await[0].reuse_count, 0);

@@ -699,7 +699,8 @@ async fn http_round_trips_exclusive_contract_vectors_and_preserves_existing_even
     assert_eq!(
         err,
         McpError::Protocol {
-            json_rpc_code: None
+            json_rpc_code: None,
+            message: None
         }
     );
 
@@ -832,7 +833,8 @@ async fn http_round_trips_exclusive_contract_vectors_and_preserves_existing_even
     assert_eq!(
         err,
         McpError::Protocol {
-            json_rpc_code: None
+            json_rpc_code: None,
+            message: None
         }
     );
 
@@ -843,7 +845,8 @@ async fn http_round_trips_exclusive_contract_vectors_and_preserves_existing_even
     assert_eq!(
         err,
         McpError::Protocol {
-            json_rpc_code: None
+            json_rpc_code: None,
+            message: None
         }
     );
 

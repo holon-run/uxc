@@ -373,6 +373,9 @@ async fn a_rejected_open_surfaces_the_rpc_error_and_leaves_the_client_usable() {
     .0
     .expect_err("the server rejected the subscription");
     assert_eq!(error.json_rpc_code(), Some(-32000));
+    // The untrusted message is kept for an explicit read only.
+    assert_eq!(error.stream_rejection_message(), Some("unknown event"));
+    assert!(!format!("{error} {error:?}").contains("unknown event"));
     assert!(client.is_usable());
     // The request is already over; there is nothing to cancel.
     expect_no_request(&server).await;
@@ -383,6 +386,122 @@ async fn a_rejected_open_surfaces_the_rpc_error_and_leaves_the_client_usable() {
     recv_event(&mut stream, "good-1").await;
 
     stream.close();
+    client.close().await.unwrap();
+}
+
+/// A credential-shaped value that must never reach `Display` or `Debug`.
+const SYNTHETIC_CREDENTIAL: &str = "sk-test-SYNTHETIC_CREDENTIAL_526";
+
+/// Open `name` and answer it with the JSON-RPC `error` before the active
+/// confirmation.
+async fn rejected_open(
+    client: &mut McpClient,
+    server: &FakeStdioServer,
+    name: &str,
+    error: Value,
+) -> McpError {
+    tokio::time::timeout(WAIT, async {
+        tokio::join!(client.open_event_stream(params(name, None)), async {
+            let request_id = stream_request(server, name).await;
+            server.send(json!({"jsonrpc": "2.0", "id": request_id, "error": error}).to_string());
+        })
+    })
+    .await
+    .expect("opening the stream hung")
+    .0
+    .expect_err("the server rejected the subscription")
+}
+
+fn assert_message_is_not_printed(error: &McpError) {
+    assert!(
+        !format!("{error} {error:?}").contains(SYNTHETIC_CREDENTIAL),
+        "the server message leaked through Display or Debug"
+    );
+    assert!(std::error::Error::source(error).is_none());
+}
+
+#[tokio::test]
+async fn a_rejection_before_the_confirmation_keeps_its_message_for_an_explicit_read_only() {
+    let (mut client, server) = FakeStdioServer::connect(timeouts()).await.unwrap();
+    let message = format!("upstream rejected api_key={SYNTHETIC_CREDENTIAL}");
+
+    // A contract v1 rejection is still classified from `error.data`.
+    let structured = rejected_open(
+        &mut client,
+        &server,
+        "structured",
+        json!({
+            "code": 853000,
+            "message": message,
+            "data": {
+                "schemaVersion": 1,
+                "code": "AUTHENTICATION_FAILED",
+                "scope": "host",
+                "retryable": false
+            }
+        }),
+    )
+    .await;
+    assert!(matches!(structured, McpError::Remote(_)));
+    assert_eq!(structured.json_rpc_code(), Some(853000));
+    assert_eq!(
+        structured.remote_category(&["AUTHENTICATION_FAILED"]),
+        Some("AUTHENTICATION_FAILED")
+    );
+    assert_eq!(
+        structured
+            .structured_remote_error()
+            .map(|error| error.scope),
+        Some(crate::McpRemoteErrorScope::Host)
+    );
+    assert_eq!(
+        structured.stream_rejection_message(),
+        Some(message.as_str())
+    );
+    assert_message_is_not_printed(&structured);
+
+    // A plain JSON-RPC rejection is still `Protocol` with its code.
+    let plain = rejected_open(
+        &mut client,
+        &server,
+        "plain",
+        json!({"code": -32000, "message": message}),
+    )
+    .await;
+    assert!(matches!(
+        plain,
+        McpError::Protocol {
+            json_rpc_code: Some(-32000),
+            ..
+        }
+    ));
+    assert_eq!(plain.stream_rejection_message(), Some(message.as_str()));
+    assert_message_is_not_printed(&plain);
+
+    // An empty server message stays empty.
+    let empty = rejected_open(
+        &mut client,
+        &server,
+        "empty",
+        json!({"code": -32000, "message": ""}),
+    )
+    .await;
+    assert_eq!(empty.stream_rejection_message(), Some(""));
+
+    // Rejections of regular requests keep the existing redaction.
+    let rejected = tokio::time::timeout(WAIT, async {
+        tokio::join!(client.list_tools(), async {
+            let request = server.next_request().await;
+            server.respond_error(request["id"].as_i64().unwrap(), -32000, &message);
+        })
+    })
+    .await
+    .expect("the request hung")
+    .0
+    .expect_err("the server rejected the request");
+    assert_eq!(rejected.stream_rejection_message(), None);
+    assert_message_is_not_printed(&rejected);
+
     client.close().await.unwrap();
 }
 
@@ -550,9 +669,12 @@ async fn a_termination_before_the_confirmation_fails_the_open_without_cancelling
     assert_eq!(
         error,
         McpError::Protocol {
-            json_rpc_code: None
+            json_rpc_code: None,
+            message: None
         }
     );
+    // Only a rejection carries a server message.
+    assert_eq!(error.stream_rejection_message(), None);
     assert!(client.is_usable());
     // The server already ended the request: nothing is cancelled.
     expect_no_request(&server).await;
