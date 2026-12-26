@@ -259,8 +259,9 @@ impl McpError {
     }
 
     /// The untrusted `error.message` when the server rejected an
-    /// `events/stream` request before the active confirmation, if the server
-    /// supplied one. It may be empty. `None` for every other failure.
+    /// `events/stream` request before the active confirmation. The string is
+    /// empty when the server sent an empty message. `None` for every other
+    /// failure, including rejections of regular requests.
     ///
     /// The text is server-controlled: sanitize it (strip control characters,
     /// redact credentials, bound the length) before display or storage.
