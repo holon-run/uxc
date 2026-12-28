@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-28
+
+### Added
+- `uxc_mcp::McpError::stream_rejection_message()` exposes the server-provided
+  `error.message` for pre-active `events/stream` rejections. The untrusted text
+  stays hidden from `Debug` and `Display` and is not logged; sanitization is
+  left to the host (#527).
+
+### Fixed
+- Send `Mcp-Param-<name>` headers for `x-mcp-header` event arguments on
+  `events/stream` requests and their retries after a 401, matching
+  `events/poll` (#528).
+- The nano-rpc-openapi-skill validator now compares every action enum with the
+  nine read-only Nano (XNO) actions (#525).
+
 ## [0.24.0] - 2026-12-23
 
 ### Added
@@ -603,7 +618,8 @@ This is the first published release in the 0.23 series. The 0.23.0 tag was retai
 
 ---
 
-[Unreleased]: https://github.com/holon-run/uxc/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/holon-run/uxc/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/holon-run/uxc/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/holon-run/uxc/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/holon-run/uxc/compare/v0.22.0...v0.23.1
 [0.15.8]: https://github.com/holon-run/uxc/releases/tag/v0.15.8
