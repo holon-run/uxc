@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-28
+
+### Fixed
+- The first `server/discover` probe in the stdio MCP handshake now uses the
+  configured connect timeout instead of a fixed one-second cap. A slow-starting
+  server is no longer restarted and downgraded to the legacy `initialize` path,
+  while an explicit JSON-RPC `Method not found` (-32601) response still falls
+  back immediately (#531).
+
 ## [0.25.0] - 2026-12-28
 
 ### Added
@@ -618,7 +627,8 @@ This is the first published release in the 0.23 series. The 0.23.0 tag was retai
 
 ---
 
-[Unreleased]: https://github.com/holon-run/uxc/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/holon-run/uxc/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/holon-run/uxc/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/holon-run/uxc/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/holon-run/uxc/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/holon-run/uxc/compare/v0.22.0...v0.23.1
