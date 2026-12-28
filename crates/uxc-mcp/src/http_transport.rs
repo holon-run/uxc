@@ -416,16 +416,29 @@ impl McpHttpTransport {
         self.managed_credentials = Some(credentials);
     }
 
+    /// Whether a failed Modern `server/discover` probe means the server only
+    /// speaks the Legacy protocol. The embedded send path reports a rejected
+    /// probe as a bare HTTP status, a JSON-RPC error, or an untrusted envelope
+    /// (`McpRemoteFailure`); each form keeps the HTTP status, which is the
+    /// fallback evidence. A JSON-RPC error on any other HTTP status is not.
+    fn is_legacy_fallback_probe_failure(err: &anyhow::Error) -> bool {
+        let fallback_status = |status: u16| matches!(status, 400 | 404 | 405 | 406 | 415 | 501);
+        match err.downcast_ref::<TransportFailure>() {
+            Some(TransportFailure::Rpc(-32601)) => true,
+            Some(TransportFailure::HttpStatus(status)) => fallback_status(status.as_u16()),
+            _ => err
+                .downcast_ref::<McpRemoteFailure>()
+                .and_then(|failure| failure.http_status)
+                .is_some_and(fallback_status),
+        }
+    }
+
     pub async fn initialize_embedded(&mut self) -> Result<InitializeResult> {
         // Keep the successful handshake instead of allocating a second session.
         match self.initialize().await {
             Ok(result) => return Ok(result),
-            Err(err) => match err.downcast_ref::<TransportFailure>() {
-                Some(TransportFailure::Rpc(-32601)) => {}
-                Some(TransportFailure::HttpStatus(status))
-                    if matches!(status.as_u16(), 400 | 404 | 405 | 406 | 415 | 501) => {}
-                _ => return Err(err),
-            },
+            Err(err) if !Self::is_legacy_fallback_probe_failure(&err) => return Err(err),
+            Err(_) => {}
         }
         self.protocol_context.era = McpProtocolEra::Legacy;
         self.protocol_context.version = MCP_PROTOCOL_VERSION.into();
