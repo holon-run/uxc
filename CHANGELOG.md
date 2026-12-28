@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-28
+
+### Fixed
+- The embedded MCP client now falls back to the Legacy protocol when a server
+  rejects the Modern `server/discover` probe with an HTTP error status in the
+  fallback set plus a JSON-RPC error body (e.g. HTTP 400 + JSON-RPC -32600).
+  Servers that do not implement protocol version 2026-07-28, such as
+  Readwise MCP, now connect instead of failing (#535).
+
 ## [0.26.0] - 2026-12-28
 
 ### Fixed
@@ -627,7 +636,8 @@ This is the first published release in the 0.23 series. The 0.23.0 tag was retai
 
 ---
 
-[Unreleased]: https://github.com/holon-run/uxc/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/holon-run/uxc/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/holon-run/uxc/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/holon-run/uxc/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/holon-run/uxc/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/holon-run/uxc/compare/v0.23.1...v0.24.0
