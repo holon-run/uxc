@@ -58,12 +58,8 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             use_cross: "true"
-          - os: macos-15
-            target: x86_64-apple-darwin
-            use_cross: "false"
-          - os: macos-15
-            target: aarch64-apple-darwin
-            use_cross: "false"
+    # macOS binaries are built by macos-build and attached to the published
+    # release by macos-backfill, so a macOS runner queue never blocks it.
 
     steps:
       - name: Checkout
@@ -112,15 +108,65 @@ jobs:
           name: pkg-${{ matrix.target }}
           path: ${{ steps.package_unix.outputs.file }}
 
+  macos-build:
+    name: Build macOS binaries
+    # GitHub-hosted macOS runners are frequently queue-cancelled. Keep macOS
+    # off the publication critical path: both darwin targets share one macOS
+    # job, and macos-backfill attaches its output to the already-published
+    # GitHub Release (with refreshed checksums and the Homebrew formula).
+    needs: verify
+    runs-on: ${{ vars.UXC_MACOS_RUNNER || 'macos-15' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --target x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin
+
+      - name: Package macOS archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            PKG_ROOT="uxc-v${VERSION}-${target}"
+            mkdir -p "${PKG_ROOT}"
+            cp "target/${target}/release/uxc" "${PKG_ROOT}/uxc"
+            cp LICENSE "${PKG_ROOT}/LICENSE"
+            cp README.md "${PKG_ROOT}/README.md"
+            tar -czf "${PKG_ROOT}.tar.gz" "${PKG_ROOT}"
+          done
+
+      - name: Upload x86_64 artifact
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: pkg-x86_64-apple-darwin
+          path: uxc-v*-x86_64-apple-darwin.tar.gz
+
+      - name: Upload aarch64 artifact
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: pkg-aarch64-apple-darwin
+          path: uxc-v*-aarch64-apple-darwin.tar.gz
+
   release:
     name: Create GitHub Release
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Download artifacts
+      - name: Download Linux artifacts
         uses: actions/download-artifact@v8.0.1
         with:
-          pattern: pkg-*
+          pattern: pkg-*linux*
           path: dist
           merge-multiple: true
 
@@ -225,9 +271,16 @@ jobs:
           NODE_AUTH_TOKEN: ''
         run: npm publish --workspace @holon-run/uxc-daemon-client --access public --provenance
 
-  update-homebrew-tap:
-    name: Update Homebrew Tap
-    needs: release
+  macos-backfill:
+    name: Attach macOS assets and update Homebrew Tap
+    # Runs once macos-build succeeds: regenerates checksums with the darwin
+    # assets, attaches them to the already-published GitHub Release, and
+    # updates the Homebrew tap formula. A capacity-cancelled macOS job never
+    # blocks publication; re-run the failed workflow jobs to retry this.
+    needs:
+      - macos-build
+      - release
+    if: ${{ !cancelled() && needs.macos-build.result == 'success' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -239,6 +292,39 @@ jobs:
           pattern: pkg-*
           path: dist
           merge-multiple: true
+
+      - name: Regenerate checksums with macOS assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          cd dist
+          find . -maxdepth 1 -type f ! -name '*checksums.txt' -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            | sed 's|^\./||' > "uxc-v${VERSION}-checksums.txt"
+
+      - name: Upload macOS assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          assets=(
+            "dist/uxc-v${VERSION}-x86_64-apple-darwin.tar.gz"
+            "dist/uxc-v${VERSION}-aarch64-apple-darwin.tar.gz"
+            "dist/uxc-v${VERSION}-checksums.txt"
+          )
+          for asset in "${assets[@]}"; do
+            if [ ! -f "${asset}" ]; then
+              echo "Missing backfill asset: ${asset}" >&2
+              exit 1
+            fi
+          done
+          gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
 
       - name: Update tap formula
         env:

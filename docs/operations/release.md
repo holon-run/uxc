@@ -48,17 +48,23 @@ git push origin vX.Y.Z
 `Release` workflow will:
 
 1. Validate tag/version/changelog consistency
-2. Build and package binaries for:
+2. Build and package binaries for the Linux targets:
    - `x86_64-unknown-linux-gnu`
    - `aarch64-unknown-linux-gnu`
    - `x86_64-unknown-linux-musl`
-   - `x86_64-apple-darwin`
-   - `aarch64-apple-darwin`
 3. Generate `uxc-vX.Y.Z-checksums.txt`
-4. Create GitHub Release with all assets
+4. Create GitHub Release with the Linux assets
 5. Publish `uxc-mcp`, `uxc-client`, and `uxc` to crates.io in dependency order
 6. Publish `@holon-run/uxc-daemon-client` to npm
-7. Update `holon-run/homebrew-tap` Formula
+7. Build the macOS binaries (`x86_64-apple-darwin`, `aarch64-apple-darwin`) in
+   one `macos-build` job, attach them to the published Release with a refreshed
+   `uxc-vX.Y.Z-checksums.txt`, and update `holon-run/homebrew-tap` Formula
+
+The GitHub Release, crates.io, and npm steps never wait for `macos-build`.
+GitHub-hosted macOS runners are frequently queue-cancelled; when that happens
+the published Release keeps its Linux assets, and re-running the failed
+workflow jobs retries `macos-build` and then runs `macos-backfill` without
+republishing anything else.
 
 The npm publish step uses GitHub Actions Trusted Publishing via OIDC.
 It does not require an `NPM_TOKEN`.
@@ -115,4 +121,6 @@ If crate was already published, version cannot be reused. Publish a new version.
   - verify the workflow filename matches `.github/workflows/release.yml`
   - verify the workflow still has `permissions: id-token: write`
 - Missing release assets:
+  - if the macOS assets are missing, check whether `macos-build` was
+    queue-cancelled and re-run the failed workflow jobs to run `macos-backfill`
   - inspect failed matrix build job for target-specific toolchain errors
