@@ -142,11 +142,14 @@ impl McpStdioClient {
             client_info: client_info.clone(),
             server_info: None,
         };
+        // The first probe gets the whole connect budget: a slow-starting
+        // server (e.g. launched through a package runner) is not evidence that
+        // it lacks the modern protocol.
         let discover_result = transport
             .send_request_with_timeout(
                 "server/discover",
                 Some(modern_context.modern_request_params(None)?),
-                timeout.min(Duration::from_secs(1)),
+                timeout,
             )
             .await;
 
@@ -203,6 +206,12 @@ impl McpStdioClient {
                     err
                 ),
             },
+            // A JSON-RPC "Method not found" error answers immediately, so an
+            // older server still falls back without waiting for the budget.
+            Err(err) if discover_json_rpc_code(&err) == Some(-32601) => tracing::debug!(
+                "MCP server does not support server/discover; retrying legacy initialize: {}",
+                err
+            ),
             Err(err) if is_unsupported_protocol_version(&err) => return Err(err),
             Err(err) => {
                 tracing::debug!(
@@ -809,6 +818,12 @@ fn is_unsupported_protocol_version(err: &anyhow::Error) -> bool {
         .and_then(|error| error.details)
         .and_then(|details| details.get("jsonrpc_code").and_then(JsonValue::as_i64))
         == Some(-32022)
+}
+
+fn discover_json_rpc_code(err: &anyhow::Error) -> Option<i64> {
+    structured_error_from_anyhow(err)
+        .and_then(|error| error.details)
+        .and_then(|details| details.get("jsonrpc_code").and_then(JsonValue::as_i64))
 }
 
 #[cfg(test)]
