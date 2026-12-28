@@ -1,6 +1,6 @@
 [package]
 name = "uxc"
-version = "0.25.0"
+version = "0.26.0"
 edition = "2021"
 authors = ["UXC Contributors"]
 description = "A unified CLI for discovering and invoking tools across OpenAPI, MCP, GraphQL, and JSON-RPC"
@@ -86,8 +86,8 @@ graphql_client = "0.13"
 prost = "0.14"
 
 # MCP and embedded protocol client crates
-uxc-mcp = { version = "=0.25.0", path = "crates/uxc-mcp" }
-uxc-client = { version = "=0.25.0", path = "crates/uxc-client" }
+uxc-mcp = { version = "=0.26.0", path = "crates/uxc-mcp" }
+uxc-client = { version = "=0.26.0", path = "crates/uxc-client" }
 
 [dev-dependencies]
 hyper = { version = "0.14", features = ["http1", "server", "stream", "tcp"] }
