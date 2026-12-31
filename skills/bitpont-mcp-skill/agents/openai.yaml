@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bitpont MCP"
+  short_description: "Preview SOL swaps, USDC bridges and weighted payouts"
+  default_prompt: "Use $bitpont-mcp-skill to preview a swap, bridge or payout split. Show fees and minimums when available and leave all transactions to me."

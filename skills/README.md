@@ -57,6 +57,7 @@ notes, and maintenance logs.
 - [`binance-web3-openapi-skill`](binance-web3-openapi-skill/SKILL.md)
 - [`birdeye-mcp-skill`](birdeye-mcp-skill/SKILL.md)
 - [`bitget-openapi-skill`](bitget-openapi-skill/SKILL.md)
+- [`bitpont-mcp-skill`](bitpont-mcp-skill/SKILL.md)
 - [`bitquery-graphql-skill`](bitquery-graphql-skill/SKILL.md)
 - [`blocknative-openapi-skill`](blocknative-openapi-skill/SKILL.md)
 - [`blockscout-openapi-skill`](blockscout-openapi-skill/SKILL.md)
@@ -124,6 +125,10 @@ notes, and maintenance logs.
 
 - [bitget-openapi-skill](./bitget-openapi-skill/)
   Operate Bitget public exchange market APIs through UXC with a curated OpenAPI schema, market-first discovery, and explicit private-auth boundary notes.
+  <!-- mdorigin:index kind=article -->
+
+- [bitpont-mcp-skill](./bitpont-mcp-skill/)
+  Get read-only SOL swap and USDC bridge quotes or split a USDC payout by weight using Bitpont MCP through UXC.
   <!-- mdorigin:index kind=article -->
 
 - [bitquery-graphql-skill](./bitquery-graphql-skill/)
