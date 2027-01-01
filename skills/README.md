@@ -88,6 +88,7 @@ notes, and maintenance logs.
 - [`mexc-openapi-skill`](mexc-openapi-skill/SKILL.md)
 - [`moralis-openapi-skill`](moralis-openapi-skill/SKILL.md)
 - [`nano-rpc-openapi-skill`](nano-rpc-openapi-skill/SKILL.md)
+- [`nano-websocket-skill`](nano-websocket-skill/SKILL.md)
 - [`near-jsonrpc-skill`](near-jsonrpc-skill/SKILL.md)
 - [`nodit-openapi-skill`](nodit-openapi-skill/SKILL.md)
 - [`okx-exchange-websocket-skill`](okx-exchange-websocket-skill/SKILL.md)
@@ -293,6 +294,10 @@ notes, and maintenance logs.
 
 - [nano-rpc-openapi-skill](./nano-rpc-openapi-skill/)
   Operate Nano (XNO) node RPC reads (balances, account history, receivable blocks, block lookups) through UXC with a curated OpenAPI schema, a keyless public node, and read-only guardrails.
+  <!-- mdorigin:index kind=article -->
+
+- [nano-websocket-skill](./nano-websocket-skill/)
+  Watch Nano (XNO) block confirmations for chosen accounts through UXC raw WebSocket sources, to detect incoming payments as they confirm, with raw-unit and account-filter guardrails.
   <!-- mdorigin:index kind=article -->
 
 - [near-jsonrpc-skill](./near-jsonrpc-skill/)
