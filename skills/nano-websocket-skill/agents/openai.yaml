@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nano WebSocket"
+  short_description: "Watch Nano (XNO) confirmations for chosen accounts to detect incoming payments via UXC raw WebSocket sources"
+  default_prompt: "Use $nano-websocket-skill to watch Nano (XNO) block confirmations for specific accounts through a UXC managed WebSocket source, and recognize incoming payments by send subtype, link_as_account and raw amount."
