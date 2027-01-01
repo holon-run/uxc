@@ -1,0 +1,192 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Nanswap public API - read-only quotes",
+    "version": "1.0.0",
+    "description": "Curated read-only subset of the public Nanswap API (https://api.nanswap.com) for UXC: supported currencies, swap estimates and swap limits, for example to price a payment in Nano (XNO) from a stablecoin. No key is needed for these reads. Creating or paying an order is not part of this schema."
+  },
+  "servers": [
+    {
+      "url": "https://api.nanswap.com"
+    }
+  ],
+  "paths": {
+    "/v1/all-currencies": {
+      "get": {
+        "operationId": "listCurrencies",
+        "summary": "List every currency Nanswap can swap",
+        "description": "Returns an object keyed by ticker. Each entry has ticker, name, image, feeless, hasExternalId and network.",
+        "responses": {
+          "200": {
+            "description": "Currencies keyed by ticker",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "ticker": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "image": {
+                        "type": "string"
+                      },
+                      "feeless": {
+                        "type": "boolean"
+                      },
+                      "hasExternalId": {
+                        "type": "boolean",
+                        "description": "true when deposits need a memo or tag"
+                      },
+                      "network": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/get-estimate": {
+      "get": {
+        "operationId": "getEstimate",
+        "summary": "Estimate how much 'to' you get for an amount of 'from'",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Nanswap ticker: an object key of get:/v1/all-currencies (for example XNO, BTC, USDC-BASE, USDT-TRX). Stablecoins carry their network after a dash."
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Nanswap ticker: an object key of get:/v1/all-currencies (for example XNO, BTC, USDC-BASE, USDT-TRX). Stablecoins carry their network after a dash."
+            }
+          },
+          {
+            "name": "amount",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number"
+            },
+            "description": "Amount of 'from', in whole units (not raw)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Estimate, or an error object such as {\"error\":true,\"message\":\"tickers not valid\"}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "amountFrom": {
+                          "type": "number"
+                        },
+                        "amountTo": {
+                          "type": "number",
+                          "description": "Estimated amount of 'to', in whole units"
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "description": "Errors can arrive with HTTP 200: check for an 'error' field before reading amounts.",
+                      "properties": {
+                        "error": {
+                          "description": "true or an error message"
+                        },
+                        "message": {
+                          "description": "Error detail, when present"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/get-limits": {
+      "get": {
+        "operationId": "getLimits",
+        "summary": "Minimum and maximum amount of 'from' for a pair",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Nanswap ticker: an object key of get:/v1/all-currencies (for example XNO, BTC, USDC-BASE, USDT-TRX). Stablecoins carry their network after a dash."
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Nanswap ticker: an object key of get:/v1/all-currencies (for example XNO, BTC, USDC-BASE, USDT-TRX). Stablecoins carry their network after a dash."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Limits in whole units of 'from', or an error object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "min": {
+                          "type": "number"
+                        },
+                        "max": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "description": "Errors can arrive with HTTP 200: check for an 'error' field before reading amounts.",
+                      "properties": {
+                        "error": {
+                          "description": "true or an error message"
+                        },
+                        "message": {
+                          "description": "Error detail, when present"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
