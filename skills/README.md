@@ -89,6 +89,7 @@ notes, and maintenance logs.
 - [`moralis-openapi-skill`](moralis-openapi-skill/SKILL.md)
 - [`nano-rpc-openapi-skill`](nano-rpc-openapi-skill/SKILL.md)
 - [`nano-websocket-skill`](nano-websocket-skill/SKILL.md)
+- [`nanswap-openapi-skill`](nanswap-openapi-skill/SKILL.md)
 - [`near-jsonrpc-skill`](near-jsonrpc-skill/SKILL.md)
 - [`nodit-openapi-skill`](nodit-openapi-skill/SKILL.md)
 - [`okx-exchange-websocket-skill`](okx-exchange-websocket-skill/SKILL.md)
@@ -298,6 +299,10 @@ notes, and maintenance logs.
 
 - [nano-websocket-skill](./nano-websocket-skill/)
   Watch Nano (XNO) block confirmations for chosen accounts through UXC raw WebSocket sources, to detect incoming payments as they confirm, with raw-unit and account-filter guardrails.
+  <!-- mdorigin:index kind=article -->
+
+- [nanswap-openapi-skill](./nanswap-openapi-skill/)
+  Price swaps into and out of Nano (XNO) with the public Nanswap API through UXC (supported tickers, estimates, limits), for example to pay an XNO price from a stablecoin, with a curated read-only OpenAPI schema and no key.
   <!-- mdorigin:index kind=article -->
 
 - [near-jsonrpc-skill](./near-jsonrpc-skill/)

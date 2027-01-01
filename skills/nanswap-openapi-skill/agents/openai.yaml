@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nanswap Quotes"
+  short_description: "Price swaps into and out of Nano (XNO) via the public Nanswap API: tickers, estimates, limits"
+  default_prompt: "Use $nanswap-openapi-skill to look up Nanswap tickers, swap estimates and limits through UXC, for example to work out how much of a stablecoin pays a Nano (XNO) price, with read-only and ticker guardrails."
