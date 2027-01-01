@@ -29,6 +29,27 @@ jq -e '.paths | keys == ["/v1/all-currencies","/v1/get-estimate","/v1/get-limits
 jq -e '[.paths[] | keys[]] | all(. == "get")' "${SCHEMA_FILE}" >/dev/null 2>&1 || fail 'schema must only use GET operations'
 jq -e '[.paths["/v1/get-estimate"].get.parameters[] | select(.required) | .name] | sort == ["amount","from","to"]' "${SCHEMA_FILE}" >/dev/null 2>&1 || fail 'get-estimate must require from, to and amount'
 
+# Each 200 response is a oneOf of a success shape and an error shape (errors arrive with HTTP 200).
+# Every sample below must match exactly one branch, judged by each branch's `required` and `not.required`.
+branch_matches() {
+  local path="$1" sample="$2"
+  jq --arg p "${path}" --argjson s "${sample}" '
+    [ .paths[$p].get.responses["200"].content["application/json"].schema.oneOf[]
+      | select(((.required // []) | length) > 0)
+      | select(all((.required // [])[]; . as $k | $s | has($k)))
+      | select(((.not.required // []) | length) == 0 or (any(.not.required[]; . as $k | $s | has($k)) | not))
+    ] | length' "${SCHEMA_FILE}"
+}
+check_sample() {
+  local path="$1" sample="$2" n
+  n="$(branch_matches "${path}" "${sample}")"
+  [[ "${n}" == "1" ]] || fail "${path}: sample ${sample} matches ${n} response branches, expected exactly 1"
+}
+check_sample /v1/get-estimate '{"amountFrom":10,"amountTo":47.85}'
+check_sample /v1/get-estimate '{"error":true,"message":"tickers not valid"}'
+check_sample /v1/get-limits '{"min":0.1188,"max":4252.74}'
+check_sample /v1/get-limits '{"error":true,"message":{}}'
+
 rg -q '^name:\s*nanswap-openapi-skill\s*$' "${SKILL_FILE}" || fail 'invalid skill name'
 rg -q '^description:\s*.+' "${SKILL_FILE}" || fail 'missing description'
 rg -q 'command -v nanswap-openapi-cli' "${SKILL_FILE}" || fail 'missing link-first command check'

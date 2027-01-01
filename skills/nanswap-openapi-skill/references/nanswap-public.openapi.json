@@ -104,6 +104,15 @@
                           "type": "number",
                           "description": "Estimated amount of 'to', in whole units"
                         }
+                      },
+                      "required": [
+                        "amountFrom",
+                        "amountTo"
+                      ],
+                      "not": {
+                        "required": [
+                          "error"
+                        ]
                       }
                     },
                     {
@@ -116,7 +125,10 @@
                         "message": {
                           "description": "Error detail, when present"
                         }
-                      }
+                      },
+                      "required": [
+                        "error"
+                      ]
                     }
                   ]
                 }
@@ -166,6 +178,15 @@
                         "max": {
                           "type": "number"
                         }
+                      },
+                      "required": [
+                        "min",
+                        "max"
+                      ],
+                      "not": {
+                        "required": [
+                          "error"
+                        ]
                       }
                     },
                     {
@@ -178,7 +199,10 @@
                         "message": {
                           "description": "Error detail, when present"
                         }
-                      }
+                      },
+                      "required": [
+                        "error"
+                      ]
                     }
                   ]
                 }
