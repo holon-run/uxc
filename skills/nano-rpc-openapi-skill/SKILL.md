@@ -12,7 +12,7 @@ Reuse the `uxc` skill for shared execution, auth, and error-handling guidance.
 ## Prerequisites
 
 - `uxc` is installed and available in `PATH`.
-- Network access to `https://node.somenano.com/proxy` (public, keyless) or another Nano node RPC endpoint.
+- Network access to `https://nanoslo.0x.no/proxy` (public, keyless) or another Nano node RPC endpoint.
 - Access to the curated OpenAPI schema URL:
   - `https://raw.githubusercontent.com/holon-run/uxc/main/skills/nano-rpc-openapi-skill/references/nano-rpc-read.openapi.json`
 
@@ -33,14 +33,14 @@ This skill does **not** cover:
 
 ## Authentication
 
-The SomeNano public proxy needs no key. It answers with `requestsLimit` / `requestsRemaining` fields and refuses actions outside its allow list (for example `{"error":"Action send not allowed"}`).
+The public node at `nanoslo.0x.no` needs no key. It answers with a `requestsLimit` field and refuses actions outside its allow list (for example `{"error":"Action send not allowed"}`).
 
 ## Core Workflow
 
 1. Use the fixed link command by default:
    - `command -v nano-rpc-openapi-cli`
    - If missing, create it:
-     `uxc link nano-rpc-openapi-cli https://node.somenano.com --schema-url https://raw.githubusercontent.com/holon-run/uxc/main/skills/nano-rpc-openapi-skill/references/nano-rpc-read.openapi.json`
+     `uxc link nano-rpc-openapi-cli https://nanoslo.0x.no --schema-url https://raw.githubusercontent.com/holon-run/uxc/main/skills/nano-rpc-openapi-skill/references/nano-rpc-read.openapi.json`
    - `nano-rpc-openapi-cli -h`
 
 2. Inspect the operation schema first:
@@ -74,7 +74,7 @@ The SomeNano public proxy needs no key. It answers with `requestsLimit` / `reque
 - Amounts are decimal strings in raw: 1 XNO = 10^30 raw. Convert with integer or decimal arithmetic, never floating point (`325586539664609129644855132177` raw is `0.325586539664609129644855132177` XNO).
 - The node returns errors as HTTP 200 with an `error` field in `data` (for example `{"error":"Bad account number"}`, or `{"error":"Account not found"}` from `account_info` for an account that has never been opened). Check `data.error` before reading other fields. A public proxy can also return a transient upstream error such as a node timeout in that field; retry later instead of treating it as an empty account.
 - All numeric request parameters (`count`, `threshold`) are strings, as the node expects.
-- `nano-rpc-openapi-cli <operation> ...` is equivalent to `uxc https://node.somenano.com --schema-url <nano_rpc_openapi_schema> <operation> ...`. To use your own node, link the same schema against its RPC base URL and use its RPC path.
+- `nano-rpc-openapi-cli <operation> ...` is equivalent to `uxc https://nanoslo.0x.no --schema-url <nano_rpc_openapi_schema> <operation> ...`. To use your own node, link the same schema against its RPC base URL and use its RPC path.
 
 ## References
 
