@@ -4,7 +4,7 @@
 
 ```bash
 command -v nano-rpc-openapi-cli
-uxc link nano-rpc-openapi-cli https://node.somenano.com \
+uxc link nano-rpc-openapi-cli https://nanoslo.0x.no \
   --schema-url https://raw.githubusercontent.com/holon-run/uxc/main/skills/nano-rpc-openapi-skill/references/nano-rpc-read.openapi.json
 nano-rpc-openapi-cli -h
 nano-rpc-openapi-cli post:/proxy -h
@@ -53,4 +53,4 @@ Amounts are strings in raw. 1 XNO = 10^30 raw, so divide by `1000000000000000000
 ## Fallback Equivalence
 
 - `nano-rpc-openapi-cli <operation> ...` is equivalent to
-  `uxc https://node.somenano.com --schema-url <nano_rpc_openapi_schema> <operation> ...`.
+  `uxc https://nanoslo.0x.no --schema-url <nano_rpc_openapi_schema> <operation> ...`.

@@ -46,7 +46,7 @@ fi
 rg -q '^name:\s*nano-rpc-openapi-skill\s*$' "${SKILL_FILE}" || fail 'invalid skill name'
 rg -q '^description:\s*.+' "${SKILL_FILE}" || fail 'missing description'
 rg -q 'command -v nano-rpc-openapi-cli' "${SKILL_FILE}" || fail 'missing link-first command check'
-rg -q 'uxc link nano-rpc-openapi-cli https://node.somenano.com --schema-url ' "${SKILL_FILE}" || fail 'missing fixed link create command with schema-url'
+rg -q 'uxc link nano-rpc-openapi-cli https://nanoslo.0x.no --schema-url ' "${SKILL_FILE}" || fail 'missing fixed link create command with schema-url'
 rg -F -q 'nano-rpc-openapi-cli post:/proxy -h' "${SKILL_FILE}" || fail 'missing operation-level help example'
 rg -q 'Treat this v1 skill as read-only' "${SKILL_FILE}" || fail 'missing read-only guardrail'
 rg -q '1 XNO = 10\^30 raw' "${SKILL_FILE}" || fail 'missing raw unit guardrail'
